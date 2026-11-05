@@ -256,7 +256,13 @@ Owner withdrawals and session rotation do not read Config and remain usable
 during a purchase pause. A token withdrawal needs an existing destination
 token account of the same mint; source and destination must differ. A SOL
 withdrawal must leave the vault's rent-exempt minimum and cannot target the
-vault itself.
+vault itself. If the SOL recipient is a new wallet with zero lamports, the
+recipient's resulting balance must cover its own rent-exempt minimum (query
+`getMinimumBalanceForRentExemption(0)` for a plain wallet). Smaller amounts
+can go to an already rent-exempt recipient. Sponsoring the network fee does
+not satisfy this separate recipient balance requirement; the runtime rejects
+an underfunded recipient and rolls back instruction effects. A failed
+transaction that reaches execution can still incur its network fee.
 
 Neither vault state nor vault-owned token accounts can be closed through
 this build. The owner cannot sign directly for the vault PDA to close its
@@ -373,12 +379,12 @@ identity. The check needs no Git tag lookup or RPC. It also validates the intern
 that file exists. Binary, generated IDL and committed IDL must correspond to
 the same source.
 
-**Closure-removal build verified on 2026-11-05 (not deployed):**
+**Closure-removal build from 2026-11-05, rechecked on 2026-11-06 (not deployed):**
 
 | Artifact | SHA-256 | Execution checks |
 |---|---|---|
-| sBPF v0, 391,520 B | `ad473dde6de7b1dfedbcc98b8b614a33ff10c9cfc09c02e153371a1c97527f5b` | 33 Rust tests and 24 TypeScript tests passed |
-| sBPF v3, 350,104 B | `db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97` | 24 TypeScript tests passed on Agave 4.4.0, after verifying the loaded executable |
+| sBPF v0, 391,520 B | `ad473dde6de7b1dfedbcc98b8b614a33ff10c9cfc09c02e153371a1c97527f5b` | 33 Rust tests and 25 TypeScript tests passed |
+| sBPF v3, 350,104 B | `db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97` | 25 TypeScript tests passed on Agave 4.4.0, after verifying the loaded executable |
 
 The current IDL SHA-256 is
 `1fc2f325e1ede4fb9aef09bd163b78c3832f7be0b5d79a8d39576bc4c1ec8fbf`.
@@ -387,6 +393,17 @@ and interface/layout checks also passed. Regressions submit both historical
 close instructions with valid owner signatures, verify that rent remains,
 reject a direct SPL close by the owner, and exercise independently encoded
 pre-upgrade account data. These checks sent no devnet/mainnet transactions.
+
+An additional local loader-upgrade rehearsal used the exact previous devnet
+artifact, created/funded accounts and spent from them, then upgraded to the
+candidate at the same program id. Config/Vault/ATA bytes and lamports were
+unchanged by the upgrade. The old IDL still purchased, updated config/session
+and withdrew USDC/excess SOL; spending counters were preserved. Both old close
+calls, direct SPL close, close-authority change and vault reinitialization
+were rejected. Idempotent ATA creation retained rent. These were localhost
+transactions using temporary test keys, not a devnet upgrade. After upgrading,
+wait for a confirmed bank beyond the deployment slot before testing the new
+code; loader-v3 makes it visible in a subsequent slot.
 
 **Historical nine-instruction v0 build:** Anchor 0.31.1 with Solana CLI
 2.2.19 produced a 413,144-byte sBPF v0 artifact (ELF flags 0), SHA-256

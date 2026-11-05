@@ -703,6 +703,34 @@ describe("tangem-gacha-vault", () => {
     }
   });
 
+  it("withdraw_sol: small amounts need an existing funded recipient", async () => {
+    const emptyRecipient = Keypair.generate().publicKey;
+    const recipientRent = await connection.getMinimumBalanceForRentExemption(0);
+    const amount = Math.floor(recipientRent / 2);
+    assert.isAbove(amount, 0);
+    const before = await connection.getBalance(vaultPda);
+    await provider.sendAndConfirm(new anchor.web3.Transaction().add(
+      SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: vaultPda, lamports: amount })
+    ));
+
+    // Sponsoring the network fee does not fund the recipient's own rent floor.
+    try {
+      await program.methods.withdrawSol(new anchor.BN(amount))
+        .accountsPartial({ vault: vaultPda, owner: owner.publicKey, recipient: emptyRecipient })
+        .signers([owner]).rpc();
+      assert.fail("A new SOL account below its rent minimum must be rejected by the runtime");
+    } catch (e: any) {
+      assert.include(e.toString(), "insufficient funds for rent");
+    }
+    assert.equal(await connection.getBalance(emptyRecipient), 0);
+    assert.equal(await connection.getBalance(vaultPda), before + amount);
+
+    await program.methods.withdrawSol(new anchor.BN(amount))
+      .accountsPartial({ vault: vaultPda, owner: owner.publicKey, recipient: admin.publicKey })
+      .signers([owner]).rpc();
+    assert.equal(await connection.getBalance(vaultPda), before);
+  });
+
   it("withdraw_sol: rejects a zero amount and the vault as its own recipient", async () => {
     try {
       await program.methods
