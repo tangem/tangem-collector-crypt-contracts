@@ -1,7 +1,5 @@
 use anchor_lang::prelude::*;
-use anchor_spl::token_interface::{
-    self, CloseAccount, Mint, TokenAccount, TokenInterface, TransferChecked,
-};
+use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
 
 // Fresh local/devnet identity for the Day-1 program. Mainnet uses a separate key.
 declare_id!("FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt");
@@ -15,11 +13,12 @@ pub const MAX_FEE_BPS: u16 = 1_000;
 
 /// Per-user USDC spending vault for the Collector Crypt Day-1 integration.
 ///
-/// The Tangem card key (owner) controls withdrawals, caps, session-key rotation
-/// and closure. The phone's session key can only purchase packs, spending the
+/// The Tangem card key (owner) controls withdrawals, caps and session-key
+/// rotation. The phone's session key can only purchase packs, spending the
 /// vault's canonical USDC ATA within fee-inclusive per-purchase and UTC-day caps.
 /// A separate sponsor may pay transaction fees and vault/ATA creation rent.
-/// Rent reclaimed at offboarding goes to the owner, not the original sponsor.
+/// Vault state and its token accounts cannot be closed through this program;
+/// their rent deposits remain locked, including deposits paid by a sponsor.
 ///
 /// Prizes and turbo-sale proceeds go directly to the owner's wallet via CC's
 /// altPlayerAddress / altFundsRecipient parameters. This program handles the
@@ -325,37 +324,6 @@ pub mod tangem_gacha_vault {
         Ok(())
     }
 
-    /// Owner-only: close an empty vault-owned token account and return its
-    /// entire lamport balance to the owner. The account must have no SPL
-    /// delegate. This is also the cleanup path for the USDC ATA at offboarding;
-    /// the original rent payer (including a sponsor) does not receive a refund.
-    pub fn close_token_account(ctx: Context<CloseTokenAccountCtx>) -> Result<()> {
-        require!(
-            ctx.accounts.token.amount == 0,
-            VaultError::TokenAccountNotEmpty
-        );
-        require!(
-            ctx.accounts.token.delegate.is_none(),
-            VaultError::DelegateStillSet
-        );
-        let vault = &ctx.accounts.vault;
-        let seeds: &[&[u8]] = &[VAULT_SEED, vault.owner.as_ref(), &[vault.bump]];
-        token_interface::close_account(CpiContext::new_with_signer(
-            ctx.accounts.token_program.to_account_info(),
-            CloseAccount {
-                account: ctx.accounts.token.to_account_info(),
-                destination: ctx.accounts.owner.to_account_info(),
-                authority: ctx.accounts.vault.to_account_info(),
-            },
-            &[seeds],
-        ))?;
-        emit!(TokenAccountClosed {
-            vault: vault.key(),
-            token_account: ctx.accounts.token.key(),
-        });
-        Ok(())
-    }
-
     /// Owner-only: withdraw excess SOL from the vault PDA. Keeps the vault
     /// rent-exempt.
     pub fn withdraw_sol(ctx: Context<WithdrawSol>, lamports: u64) -> Result<()> {
@@ -381,20 +349,6 @@ pub mod tangem_gacha_vault {
             vault: ctx.accounts.vault.key(),
             recipient: ctx.accounts.recipient.key(),
             lamports,
-        });
-        Ok(())
-    }
-
-    /// Owner-only: close the vault state account, returning its lamports to
-    /// the owner. The program does not enumerate token accounts or assets:
-    /// withdraw balances and close token accounts BEFORE closing the vault.
-    /// Re-running `init_vault` with the same owner recreates the same PDA and
-    /// restores access to assets left at that address. No Config is required,
-    /// so the global pause does not block offboarding.
-    pub fn close_vault(ctx: Context<CloseVault>) -> Result<()> {
-        emit!(VaultClosed {
-            vault: ctx.accounts.vault.key(),
-            owner: ctx.accounts.owner.key(),
         });
         Ok(())
     }
@@ -508,7 +462,7 @@ pub struct Config {
 #[account]
 #[derive(InitSpace)]
 pub struct Vault {
-    /// Tangem card key; controls withdrawals, caps, key rotation and closure.
+    /// Tangem card key; controls withdrawals, caps and key rotation.
     pub owner: Pubkey,
     /// Phone key; authorized only for purchases within the spending caps.
     pub session_key: Pubkey,
@@ -654,23 +608,6 @@ pub struct WithdrawToken<'info> {
 }
 
 #[derive(Accounts)]
-pub struct CloseTokenAccountCtx<'info> {
-    #[account(
-        seeds = [VAULT_SEED, owner.key().as_ref()],
-        bump = vault.bump,
-        has_one = owner
-    )]
-    pub vault: Account<'info, Vault>,
-    /// Receives all lamports from the closed account, regardless of who
-    /// originally funded its rent.
-    #[account(mut)]
-    pub owner: Signer<'info>,
-    #[account(mut, token::authority = vault)]
-    pub token: InterfaceAccount<'info, TokenAccount>,
-    pub token_program: Interface<'info, TokenInterface>,
-}
-
-#[derive(Accounts)]
 pub struct WithdrawSol<'info> {
     #[account(
         mut,
@@ -683,20 +620,6 @@ pub struct WithdrawSol<'info> {
     /// CHECK: recipient is the owner's free choice; only receives lamports.
     #[account(mut)]
     pub recipient: UncheckedAccount<'info>,
-}
-
-#[derive(Accounts)]
-pub struct CloseVault<'info> {
-    #[account(
-        mut,
-        close = owner,
-        seeds = [VAULT_SEED, owner.key().as_ref()],
-        bump = vault.bump,
-        has_one = owner
-    )]
-    pub vault: Account<'info, Vault>,
-    #[account(mut)]
-    pub owner: Signer<'info>,
 }
 
 // ---------------------------------------------------------------------------
@@ -746,22 +669,10 @@ pub struct TokenWithdrawn {
 }
 
 #[event]
-pub struct TokenAccountClosed {
-    pub vault: Pubkey,
-    pub token_account: Pubkey,
-}
-
-#[event]
 pub struct SolWithdrawn {
     pub vault: Pubkey,
     pub recipient: Pubkey,
     pub lamports: u64,
-}
-
-#[event]
-pub struct VaultClosed {
-    pub vault: Pubkey,
-    pub owner: Pubkey,
 }
 
 /// Explicit discriminants retain the published error numbers. Removed
@@ -784,6 +695,8 @@ pub enum VaultError {
     ExceedsDailyCap = 6,
     #[msg("Arithmetic overflow")]
     MathOverflow = 7,
+    // Retained for clients decoding historical closure failures. These two
+    // codes are no longer emitted and must not be reused for new meanings.
     #[msg("Token account is not empty")]
     TokenAccountNotEmpty = 15,
     #[msg("Token account still has a delegate — revoke first")]

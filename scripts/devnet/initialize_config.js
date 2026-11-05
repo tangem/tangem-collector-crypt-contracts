@@ -1,4 +1,6 @@
 // Initialize only the pinned Day 1 DEVNET deployment. Never updates a Config.
+// This historical deployment pin must be reviewed explicitly after an upgrade;
+// a new local build or changed on-chain binary is intentionally rejected.
 // node scripts/devnet/initialize_config.js --check   (no network writes)
 // node scripts/devnet/initialize_config.js --execute
 // Signed bytes are durably journaled before submission. An interrupted run
@@ -452,7 +454,7 @@ async function main() {
     fs.readFileSync(path.join(REPO, "idl/tangem_gacha_vault.json"), "utf8"),
   );
   assert(
-    idl.address === pubkey(PROGRAM) && idl.instructions.length === 9,
+    idl.address === pubkey(PROGRAM) && idl.instructions.length === 7,
     "Expected pinned Day 1 IDL",
   );
   const artifact = fs.readFileSync(ARTIFACT);

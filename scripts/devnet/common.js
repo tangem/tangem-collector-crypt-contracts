@@ -41,7 +41,7 @@ function load() {
   const provider = new anchor.AnchorProvider(conn, new anchor.Wallet(player), { commitment: "confirmed" });
   anchor.setProvider(provider);
   const idl = JSON.parse(fs.readFileSync(path.join(REPO, "idl", "tangem_gacha_vault.json")));
-  if (idl.instructions.length !== 9) throw new Error("Expected the Day 1 IDL (9 instructions)");
+  if (idl.instructions.length !== 7) throw new Error("Expected the Day 1 IDL (7 instructions)");
   const program = new anchor.Program(idl, provider);
   const [configPda] = PublicKey.findProgramAddressSync([Buffer.from("config")], program.programId);
   const [vaultPda] = PublicKey.findProgramAddressSync(

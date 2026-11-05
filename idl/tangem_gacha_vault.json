@@ -9,11 +9,12 @@
   "docs": [
     "Per-user USDC spending vault for the Collector Crypt Day-1 integration.",
     "",
-    "The Tangem card key (owner) controls withdrawals, caps, session-key rotation",
-    "and closure. The phone's session key can only purchase packs, spending the",
+    "The Tangem card key (owner) controls withdrawals, caps and session-key",
+    "rotation. The phone's session key can only purchase packs, spending the",
     "vault's canonical USDC ATA within fee-inclusive per-purchase and UTC-day caps.",
     "A separate sponsor may pay transaction fees and vault/ATA creation rent.",
-    "Rent reclaimed at offboarding goes to the owner, not the original sponsor.",
+    "Vault state and its token accounts cannot be closed through this program;",
+    "their rent deposits remain locked, including deposits paid by a sponsor.",
     "",
     "Prizes and turbo-sale proceeds go directly to the owner's wallet via CC's",
     "altPlayerAddress / altFundsRecipient parameters. This program handles the",
@@ -43,122 +44,6 @@
     "separate Memo instruction. Submit through a compatible RPC."
   ],
   "instructions": [
-    {
-      "name": "close_token_account",
-      "docs": [
-        "Owner-only: close an empty vault-owned token account and return its",
-        "entire lamport balance to the owner. The account must have no SPL",
-        "delegate. This is also the cleanup path for the USDC ATA at offboarding;",
-        "the original rent payer (including a sponsor) does not receive a refund."
-      ],
-      "discriminator": [
-        132,
-        172,
-        24,
-        60,
-        100,
-        156,
-        135,
-        97
-      ],
-      "accounts": [
-        {
-          "name": "vault",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "owner"
-              }
-            ]
-          }
-        },
-        {
-          "name": "owner",
-          "docs": [
-            "Receives all lamports from the closed account, regardless of who",
-            "originally funded its rent."
-          ],
-          "writable": true,
-          "signer": true,
-          "relations": [
-            "vault"
-          ]
-        },
-        {
-          "name": "token",
-          "writable": true
-        },
-        {
-          "name": "token_program"
-        }
-      ],
-      "args": []
-    },
-    {
-      "name": "close_vault",
-      "docs": [
-        "Owner-only: close the vault state account, returning its lamports to",
-        "the owner. The program does not enumerate token accounts or assets:",
-        "withdraw balances and close token accounts BEFORE closing the vault.",
-        "Re-running `init_vault` with the same owner recreates the same PDA and",
-        "restores access to assets left at that address. No Config is required,",
-        "so the global pause does not block offboarding."
-      ],
-      "discriminator": [
-        141,
-        103,
-        17,
-        126,
-        72,
-        75,
-        29,
-        29
-      ],
-      "accounts": [
-        {
-          "name": "vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "owner"
-              }
-            ]
-          }
-        },
-        {
-          "name": "owner",
-          "writable": true,
-          "signer": true,
-          "relations": [
-            "vault"
-          ]
-        }
-      ],
-      "args": []
-    },
     {
       "name": "init_vault",
       "docs": [
@@ -879,19 +764,6 @@
       ]
     },
     {
-      "name": "TokenAccountClosed",
-      "discriminator": [
-        58,
-        175,
-        118,
-        169,
-        94,
-        175,
-        37,
-        5
-      ]
-    },
-    {
       "name": "TokenWithdrawn",
       "discriminator": [
         35,
@@ -902,19 +774,6 @@
         247,
         155,
         142
-      ]
-    },
-    {
-      "name": "VaultClosed",
-      "discriminator": [
-        238,
-        129,
-        38,
-        228,
-        227,
-        118,
-        249,
-        215
       ]
     },
     {
@@ -1186,22 +1045,6 @@
       }
     },
     {
-      "name": "TokenAccountClosed",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "vault",
-            "type": "pubkey"
-          },
-          {
-            "name": "token_account",
-            "type": "pubkey"
-          }
-        ]
-      }
-    },
-    {
       "name": "TokenWithdrawn",
       "type": {
         "kind": "struct",
@@ -1229,7 +1072,7 @@
           {
             "name": "owner",
             "docs": [
-              "Tangem card key; controls withdrawals, caps, key rotation and closure."
+              "Tangem card key; controls withdrawals, caps and key rotation."
             ],
             "type": "pubkey"
           },
@@ -1282,22 +1125,6 @@
                 32
               ]
             }
-          }
-        ]
-      }
-    },
-    {
-      "name": "VaultClosed",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "vault",
-            "type": "pubkey"
-          },
-          {
-            "name": "owner",
-            "type": "pubkey"
           }
         ]
       }

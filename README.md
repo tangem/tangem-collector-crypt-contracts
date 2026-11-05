@@ -3,16 +3,24 @@
 Solana program for the Day 1 Tangem Collectibles integration with Collector
 Crypt (CC). Each owner has a PDA vault with a USDC balance. A session key on
 the phone pays for packs within owner-set limits; the owner authorizes
-withdrawals, session-key rotation and vault closure. Prizes and turbo
-proceeds go directly to the owner's wallet.
+withdrawals and session-key rotation. Prizes and turbo proceeds go directly
+to the owner's wallet.
 
 ## Release and deployment status
 
-This tree contains the **nine-instruction Day 1 program**, deployed to
-**devnet on 2026-11-02** at
+This tree contains the **seven-instruction Day 1 program**. It removes
+`close_vault` and `close_token_account` so the owner cannot reclaim the
+sponsored rent of the vault and its standard ATA. This change has **not
+been deployed**. Config/Vault layouts and the remaining instruction ABIs
+are unchanged from the nine-instruction Day 1 release, allowing an upgrade
+at the same program id without recreating accounts or moving balances.
+
+The existing **nine-instruction release was deployed to devnet on
+2026-11-02** at
 [`FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt`](https://explorer.solana.com/address/FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt?cluster=devnet),
 slot `517670608`.
-The deployed sBPF v3 executable matches the reviewed 367,392-byte artifact:
+The last verified deployed sBPF v3 executable matches the reviewed
+367,392-byte artifact:
 SHA-256 `6492ac4c8465d0724b8666fde81da1a0542f02f62253e75415208aa7954b4260`.
 ProgramData is `Fqm28fSfaeCj6zPVjGBGdJq5kEiqz56HNnH4Bmq7fhg3`, with
 400,000 bytes allocated for code and a verified zero-filled tail. Upgrade
@@ -43,7 +51,8 @@ last recorded at slot `499213881`. It has not been upgraded to this tree.
 Use the archived IDL for that program, not this tree's IDL.
 
 Deployment evidence is recorded locally in
-`target/verification/day1-devnet-deployment.json`. A devnet smoke completed
+`target/verification/day1-devnet-deployment.json`. A historical smoke of the
+nine-instruction release completed
 sponsored onboarding → 55 dev-USDC funding → `pokemon_50` purchase → Core
 prize delivery to owner → withdrawal and account closure. The
 [purchase](https://explorer.solana.com/tx/5b7UBj4UkzVeDbsumTR51LksRNDkaaEHNuUMAYdWA2rS4mmDX2XRN46TgLgG2YJ4gjoN8aPvn8tEcFBiS226Bpha?cluster=devnet)
@@ -79,9 +88,7 @@ CC delivery ──────────────────────�
 | `update_vault` | owner | Rotate the session key and/or change caps |
 | `purchase_pack` | session key | Pay pack price and fee atomically |
 | `withdraw_token` | owner | Transfer supported tokens from a vault-owned token account |
-| `close_token_account` | owner | Close an empty, delegate-free token account; lamports go to owner |
 | `withdraw_sol` | owner | Withdraw vault lamports above its rent-exempt balance |
-| `close_vault` | owner | Close vault state; lamports go to owner |
 
 A transaction also needs a fee payer. It may be a backend sponsor distinct
 from both user keys. `init_vault` has a separate rent payer account, so
@@ -92,10 +99,9 @@ There is no deposit instruction: fund the vault's canonical USDC ATA with a
 normal token transfer. `init_vault` does not create that ATA; the client can
 add its idempotent creation to the onboarding transaction.
 
-The product uses a USDC balance, but `withdraw_token` and
-`close_token_account` are intentionally generic owner-authorized token
-operations. They do not read Config or enforce its USDC mint. There are no
-Metaplex Core/pNFT transfer, delegation, buyback or redemption instructions.
+The product uses a USDC balance, but `withdraw_token` is intentionally a
+generic owner-authorized token operation. It does not read Config or enforce
+its USDC mint. There are no Metaplex Core/pNFT transfer, delegation, buyback or redemption instructions.
 An unsolicited Core asset or frozen pNFT sent to the vault has **no recovery
 path in this program**. CC must deliver prizes to the owner wallet.
 
@@ -125,8 +131,8 @@ The eight accounts, in order, are `config`, `vault` (w), `session_key` (s),
 `token_program`. Submit the custom payment through RPC, then continue CC's
 `openPack`/status flow with the bare join key. CC must recognize inner token
 transfers; the previous deployment's devnet integration demonstrated this,
-and the current Day 1 devnet smoke reconfirmed payment recognition and Core
-prize delivery to owner.
+and the nine-instruction Day 1 devnet smoke reconfirmed payment recognition
+and Core prize delivery to owner.
 
 The program neither validates CC's pack price nor binds a memo to a prize
 recipient. It also does not check that the top-level Memo exists or matches
@@ -169,8 +175,8 @@ remaining = day_index == today ? max(0, daily_cap - spent_today) : daily_cap
 
 The limiter uses UTC calendar days, so a sliding 24-hour interval can span
 two budgets. There is one session key, no expiry and no multi-device session
-list. Owner-authorized close/recreate also resets vault state; caps bound
-the session key, not the owner.
+list. The owner can change caps and withdraw funds; caps bound the session
+key, not the owner. This build provides no close/recreate path to reset state.
 
 ## Account layouts
 
@@ -213,21 +219,23 @@ they do not automatically make an arbitrary upgrade compatible.
 
 | Area | Full custody release (`custody-full`) | Day 1 build |
 |---|---|---|
-| Program | Existing devnet `29agFEru…`, unchanged | Devnet `FKWs2cd5…`, deployed at slot `517670608`; separate mainnet id later |
-| Instructions | 18 | 9 |
-| Seven user instructions | Vault lifecycle, purchase and generic owner withdrawals | Same names, discriminators, arguments and account order/flags; different program/PDA addresses |
+| Program | Existing devnet `29agFEru…`, unchanged | Devnet `FKWs2cd5…`; seven-instruction upgrade pending; separate mainnet id later |
+| Instructions | 18 | 7 |
+| Five retained user instructions | Vault creation/update, purchase and generic owner withdrawals | Same names, discriminators, arguments and account order/flags; different program/PDA addresses from custody |
 | `initialize_config` | Gacha wallet, two treasuries, corridor, delegation flag | Two treasuries and corridor only; same discriminator and account list |
 | `update_config` | Eight optional arguments | Six: admin, two treasuries, min, max, paused; same discriminator and account list |
 | Config | 176 B, custody fields | 174 B, new field order and 32 B reserve |
 | Vault | 179 B allocation, optional buyback fields | 137 B fixed layout and 32 B reserve |
 | `ConfigUpdated` | Custody fields included | Six fields; same event discriminator, new payload |
 | Other retained events | User lifecycle/purchase/withdrawal events | Unchanged payloads |
-| Error numbers | Includes custody and migration errors | Retained errors keep their numbers; deleted numbers are not reused |
+| Error numbers | Includes custody and migration errors | 15 entries retain their numbers; 6015/6016 are reserved historical closure errors |
 | Migration | `migrate_config` for the old fee-corridor upgrade | No migration instruction; initialize new accounts under the new id |
 
 Removed instructions: `approve_buyback`, `revoke_buyback`,
 `clear_buyback_slot`, `buyback_pnft`, `buyback_core`, `withdraw_pnft`,
-`withdraw_core`, `sweep_prize_ata`, `migrate_config`.
+`withdraw_core`, `sweep_prize_ata`, `migrate_config`, `close_token_account`,
+`close_vault`. The two closure instructions and their events are removed in
+this change; the other removals were part of the first Day 1 release.
 
 **Do not upgrade the old custody program in place with this build.** Its
 accounts and active assets require the archived implementation. A new
@@ -242,22 +250,33 @@ release IDL. In particular, this 174-byte Config is not the older 174-byte
 pre-corridor Config. For future upgrades at the same id, preserve the stored
 layout and client ABI or design and test an explicit migration first.
 
-## Owner operations and closure
+## Owner operations and retained rent
 
-Owner withdrawals, session rotation, token-account closure and vault closure
-do not read Config and remain usable during a purchase pause. A token
-withdrawal needs an existing destination token account of the same mint;
-source and destination must differ. A SOL withdrawal must leave the vault's
-rent-exempt minimum and cannot target the vault itself.
+Owner withdrawals and session rotation do not read Config and remain usable
+during a purchase pause. A token withdrawal needs an existing destination
+token account of the same mint; source and destination must differ. A SOL
+withdrawal must leave the vault's rent-exempt minimum and cannot target the
+vault itself.
 
-Before offboarding, stop issuing purchases, reconcile pending payments,
-withdraw supported token balances, close empty token accounts, and then
-close vault state. `close_vault` receives only the vault and owner: it
-**cannot inspect token balances or discover external holdings** and can
-succeed with assets still addressed to the PDA. Reinitializing with the same
-owner and program id recreates that PDA and restores the supported owner
-paths, but resets the session key and limits. Late arrivals and unsupported
-NFTs therefore require explicit operational handling.
+Neither vault state nor vault-owned token accounts can be closed through
+this build. The owner cannot sign directly for the vault PDA to close its
+standard ATA through the Token Program. The rent deposit remains in these
+accounts; neither the owner nor Tangem can recover it through this version.
+`withdraw_sol` only transfers SOL above the vault state's rent floor, not
+lamports held in a token account. Any future rent-recovery path requires a
+separate program change.
+
+To stop using a vault, stop issuing purchases, reconcile pending payments,
+and withdraw supported token balances and any excess vault SOL. The vault
+and its token accounts remain allocated, with session/caps state preserved.
+Late arrivals can still be withdrawn through the supported owner paths.
+Unsupported NFTs still have no recovery path.
+
+This restriction does not apply to the owner's personal ATA. Its owner can
+close it directly through the Token Program. If the service sponsors personal
+ATAs, it needs a separate funding policy, including durable eligibility and
+repeat-funding limits checked before signing. Removing vault closure also
+does not prevent spending sponsor funds on many different owner addresses.
 
 ## Trust and operational controls
 
@@ -346,28 +365,46 @@ the complete build log and ELF metadata, including stack warnings; use
 
 `verify_interface.py` checks the local IDL, schema, error numbers and retained
 user ABI against `tests/abi/purchase_pack_release.json`, the committed
-interface snapshot from `custody-full` commit `a00e8c8`. The check needs no
-Git tag lookup or RPC. It also validates the internal integration guide when
+interface snapshot from `custody-full` commit `a00e8c8`. It also checks the
+exact Config/Vault layouts and admin ABI against
+`tests/abi/day1_state_and_admin.json` from deployed Day 1 commit `46c28d9`.
+Only the self-address is normalized for a clone using its own local program
+identity. The check needs no Git tag lookup or RPC. It also validates the internal integration guide when
 that file exists. Binary, generated IDL and committed IDL must correspond to
 the same source.
 
-**Verified v0 build:** Anchor 0.31.1 with Solana CLI 2.2.19 produced a
-413,144-byte sBPF v0 artifact (ELF flags 0), SHA-256
+**Closure-removal build verified on 2026-11-05 (not deployed):**
+
+| Artifact | SHA-256 | Execution checks |
+|---|---|---|
+| sBPF v0, 391,520 B | `ad473dde6de7b1dfedbcc98b8b614a33ff10c9cfc09c02e153371a1c97527f5b` | 33 Rust tests and 24 TypeScript tests passed |
+| sBPF v3, 350,104 B | `db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97` | 24 TypeScript tests passed on Agave 4.4.0, after verifying the loaded executable |
+
+The current IDL SHA-256 is
+`1fc2f325e1ede4fb9aef09bd163b78c3832f7be0b5d79a8d39576bc4c1ec8fbf`.
+The 14 offline devnet-script regressions, TypeScript type-check, build guards
+and interface/layout checks also passed. Regressions submit both historical
+close instructions with valid owner signatures, verify that rent remains,
+reject a direct SPL close by the owner, and exercise independently encoded
+pre-upgrade account data. These checks sent no devnet/mainnet transactions.
+
+**Historical nine-instruction v0 build:** Anchor 0.31.1 with Solana CLI
+2.2.19 produced a 413,144-byte sBPF v0 artifact (ELF flags 0), SHA-256
 `933056097dd850f0ea5cc968967cc5a66d70b8d807022abe798d013eda60313d`.
 The build guard, 31 Rust tests (30 integration + one unit), 24 TypeScript
 tests, TypeScript type-check and offline interface verification passed.
-These are local checks of the new Day 1 build. No transactions were sent to
-devnet or mainnet as part of them.
+These are local checks of the preceding nine-instruction Day 1 build. No
+transactions were sent to devnet or mainnet as part of them.
 
-**Verified v3 build:** the official Agave 4.4.0 distribution (bundled
-`cargo-build-sbf` 4.5.0, platform-tools v1.57 / Rust 1.95) produced
+**Historical nine-instruction v3 build:** the official Agave 4.4.0
+distribution (bundled `cargo-build-sbf` 4.5.0, platform-tools v1.57 / Rust 1.95) produced
 `target/deploy-v3/tangem_gacha_vault.so`, 367,392 bytes, ELF flags 3, SHA-256
 `6492ac4c8465d0724b8666fde81da1a0542f02f62253e75415208aa7954b4260`.
 All 24 TypeScript integration tests passed against that exact binary on
 `solana-test-validator` 4.4.0. Before the suite, the local program dump was
 matched to the binary prefix and any trailing bytes were checked as zeros.
 
-| Artifact | Build toolchain | Execution checks |
+| Historical artifact | Build toolchain | Execution checks |
 |---|---|---|
 | sBPF v0, 413,144 B | Anchor 0.31.1, Solana CLI 2.2.19 | 31 Rust tests and 24 TypeScript tests passed |
 | sBPF v3, 367,392 B | Anchor dependencies unchanged; Agave 4.4.0 distribution, cargo-build-sbf 4.5.0, platform-tools v1.57 | 24 TypeScript tests passed on validator 4.4.0; pinned LiteSVM cannot load this ELF |
@@ -380,30 +417,34 @@ upgrade is included. Three TypeScript transaction sends now explicitly use
 commitment on the newer validator; this fixes the observed blockhash race
 without adding retries.
 
-To reproduce the v3 build, select the modern Agave binaries on PATH and
-retain the same source/program id and generated/committed IDL used above:
+For a new v3 build, select the modern Agave binaries on PATH. Use the current
+source/program id and matching generated/committed IDL; the historical hashes
+and test results for the nine-instruction release do not verify a new build:
 
 ```bash
 export PATH="/path/to/agave/bin:$PATH"
-mkdir -p target/deploy-v3
+mkdir -p target/retain-rent/deploy-v3
 set -o pipefail
 cargo-build-sbf \
   --manifest-path programs/tangem-gacha-vault/Cargo.toml \
-  --arch v3 --tools-version v1.57 --sbf-out-dir target/deploy-v3 \
-  -- --locked 2>&1 | tee target/day1-v3-build.log
+  --arch v3 --tools-version v1.57 --sbf-out-dir target/retain-rent/deploy-v3 \
+  -- --locked 2>&1 | tee target/retain-rent/build-v3.log
 
 AGAVE_BIN=/path/to/agave/bin \
 ANCHOR_WALLET=/path/to/local-test-keypair.json \
-V3_BUILD_LOG="$PWD/target/day1-v3-build.log" \
+V3_BUILD_LOG="$PWD/target/retain-rent/build-v3.log" \
+VAULT_SBF_PATH="$PWD/target/retain-rent/deploy-v3/tangem_gacha_vault.so" \
 bash scripts/test_v3.sh
 ```
 
+The separate output directory preserves the recorded devnet artifact.
 For a fully cached environment, add `--offline` before the `-- --locked`
 separator. `test_v3.sh` verifies ELF metadata and IDL, starts an isolated
 local validator on RPC/faucet ports 18999/19900 with dynamic ports
 20000–20100, checks the loaded program bytes, runs the TypeScript suite and
 cleans up the validator. `VAULT_SBF_PATH` can override its default v3
-artifact path. Use a local-test payer keypair; the script sends no devnet or
+artifact path; the command above selects the new candidate explicitly.
+Use a local-test payer keypair; the script sends no devnet or
 mainnet transactions. These local runs do not establish CC live e2e or
 external audit completion.
 
@@ -411,7 +452,13 @@ The deployment-specific scripts are
 [`initialize_config.js`](scripts/devnet/initialize_config.js) and
 [`day1_smoke.js`](scripts/devnet/day1_smoke.js). They pin the new devnet
 program, test mint, treasury accounts and test signer; they cannot be reused
-for another cluster or a locally generated program identity unchanged.
+for another cluster or a locally generated program identity unchanged. The
+initializer's artifact checks still pin the recorded nine-instruction deployment. Updating
+the program later requires recording and verifying the new artifact and
+updating those pins; this source change alone does not authorize a new binary
+on the live cluster. The smoke uses only retained instructions, so it can
+run against either release; a successful smoke alone does not prove that
+closure has been disabled. Verify the deployed binary separately.
 
 ```bash
 node scripts/devnet/initialize_config.js --check
@@ -428,8 +475,11 @@ one vault with distinct owner/session/sponsor keys and funds it with 55
 dev-USDC. `--simulate` checks a 50 dev-USDC purchase plus a 0.5 dev-USDC fee
 without broadcasting that purchase. For a live CC run, supply `CC_API_KEY`
 securely through the environment and run `--spin` before `--cleanup`.
-`--cleanup` withdraws the remaining dev-USDC to the sponsor and closes the
-vault/ATA; their rent goes to the owner. Cleanup ends this journaled run.
+`--cleanup` withdraws the remaining dev-USDC to the sponsor and keeps the
+vault/ATA and their rent intact. Cleanup ends this journaled run; it does not
+make the vault eligible for a new setup or purchase. If no dev-USDC remains,
+cleanup records completion without submitting a transaction. Completed historical
+journals that closed accounts remain terminal and must not be replayed.
 The initializer and smoke write durable transaction journals under
 `target/verification`; an unresolved signature blocks a replacement payment.
 Never delete a journal to retry a transaction.

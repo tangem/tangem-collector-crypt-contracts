@@ -2,7 +2,7 @@
 // node scripts/devnet/day1_smoke.js --setup
 // node scripts/devnet/day1_smoke.js --simulate   # NO purchase is broadcast
 // CC_API_KEY=... node scripts/devnet/day1_smoke.js --spin
-// node scripts/devnet/day1_smoke.js --cleanup
+// node scripts/devnet/day1_smoke.js --cleanup    # return USDC; retain accounts/rent
 // node scripts/devnet/day1_smoke.js --status
 // Never delete the journal to retry a payment. Reconcile its signature first.
 const fs = require("fs");
@@ -141,7 +141,7 @@ function loadContext(phase) {
     PROGRAM.toBase58(),
     "The smoke requires the new Day 1 program ID",
   );
-  assert.equal(idl.instructions.length, 9, "The smoke requires the Day 1 IDL");
+  assert.equal(idl.instructions.length, 7, "The smoke requires the Day 1 IDL");
   const program = new anchor.Program(idl, provider);
   const [config] = PublicKey.findProgramAddressSync(
     [Buffer.from("config")],
@@ -346,11 +346,15 @@ async function sendJournaled(ctx, name, tx, signers, details = {}) {
   }
 }
 
-async function setup(ctx) {
+function assertRunOpen(ctx) {
   assert(
-    !ctx.journal.transactions.cleanup,
-    "This run has entered cleanup; do not recreate its vault",
+    !ctx.journal.transactions.cleanup && !ctx.journal.cleanupWithoutTransaction,
+    "This run has entered cleanup; do not recreate its vault or repeat a purchase",
   );
+}
+
+async function setup(ctx) {
+  assertRunOpen(ctx);
   if (await reconcile(ctx, "setup")) {
     const state = await readVault(ctx);
     console.log(
@@ -443,7 +447,7 @@ async function purchaseTransaction(ctx, memo) {
 }
 
 async function purchasePreconditions(ctx) {
-  assert(!ctx.journal.transactions.cleanup, "This run has entered cleanup");
+  assertRunOpen(ctx);
   assert(await reconcile(ctx, "setup"), "No confirmed setup");
   await checkConfig(ctx, true);
   const state = await readVault(ctx);
@@ -628,7 +632,7 @@ function quotedPrincipal(serialized, owner) {
 
 async function spin(ctx) {
   assert(KEY?.trim(), "Set CC_API_KEY for --spin; --simulate does not need it");
-  assert(!ctx.journal.transactions.cleanup, "This run has entered cleanup");
+  assertRunOpen(ctx);
   if (!ctx.journal.transactions.purchase) {
     await purchasePreconditions(ctx);
     if (!ctx.journal.quote) {
@@ -770,17 +774,59 @@ async function spin(ctx) {
   );
 }
 
-async function cleanup(ctx) {
-  if (await reconcile(ctx, "cleanup")) {
-    const infos = await ctx.conn.getMultipleAccountsInfo(
-      [ctx.vault, ctx.vaultUsdc],
-      "confirmed",
-    );
+async function verifyCleanup(ctx, details) {
+  const infos = await ctx.conn.getMultipleAccountsInfo(
+    [ctx.vault, ctx.vaultUsdc],
+    "confirmed",
+  );
+  if (!details?.mode && Number.isSafeInteger(details?.expectedRentToOwner)) {
+    // Preserve completed journals from the nine-instruction deployment. Never
+    // rebuild or resubmit their closure transactions with the current IDL.
     assert(
       infos.every((info) => !info),
-      "Confirmed cleanup did not close both accounts",
+      "Historical cleanup did not close both accounts; inspect the journal",
     );
-    console.log("Cleanup already confirmed; vault and USDC ATA are closed");
+    console.log(
+      "Historical cleanup already confirmed; vault and USDC ATA are closed",
+    );
+    return;
+  }
+  assert.equal(
+    details?.mode,
+    "retain_accounts",
+    "Unknown cleanup journal mode",
+  );
+  assert(infos.every(Boolean), "Cleanup must retain both vault and USDC ATA");
+  assert.equal(
+    infos[0].lamports,
+    details.vaultLamportsBefore,
+    "Vault lamports changed during cleanup",
+  );
+  assert.equal(
+    infos[1].lamports,
+    details.tokenLamportsBefore,
+    "ATA lamports changed during cleanup",
+  );
+  const state = await readVault(ctx);
+  assert.equal(state.token.amount, 0n, "Cleanup left dev-USDC in the vault");
+  assert.equal(
+    state.ownerLamports,
+    details.ownerLamportsBefore,
+    "Cleanup must not refund rent to owner",
+  );
+  assert.equal(state.sessionLamports, 0);
+  console.log(
+    `Cleanup verified: ${details.withdrawn} base units returned to sponsor; vault and ATA rent retained`,
+  );
+}
+
+async function cleanup(ctx) {
+  if (await reconcile(ctx, "cleanup")) {
+    await verifyCleanup(ctx, ctx.journal.transactions.cleanup.details);
+    return;
+  }
+  if (ctx.journal.cleanupWithoutTransaction) {
+    await verifyCleanup(ctx, ctx.journal.cleanupWithoutTransaction);
     return;
   }
   assert(await reconcile(ctx, "setup"), "No confirmed setup");
@@ -795,10 +841,16 @@ async function cleanup(ctx) {
     [ctx.vault, ctx.vaultUsdc],
     "confirmed",
   );
-  const rent = infos.reduce((sum, info) => sum + info.lamports, 0);
-  const tx = new Transaction();
-  if (state.token.amount)
-    tx.add(
+  assert(infos.every(Boolean), "Expected smoke vault and ATA before cleanup");
+  const details = {
+    mode: "retain_accounts",
+    withdrawn: state.token.amount.toString(),
+    vaultLamportsBefore: infos[0].lamports,
+    tokenLamportsBefore: infos[1].lamports,
+    ownerLamportsBefore: state.ownerLamports,
+  };
+  if (state.token.amount) {
+    const tx = new Transaction().add(
       await ctx.program.methods
         .withdrawToken(bn(state.token.amount))
         .accountsPartial({
@@ -811,48 +863,16 @@ async function cleanup(ctx) {
         })
         .instruction(),
     );
-  tx.add(
-    await ctx.program.methods
-      .closeTokenAccount()
-      .accountsPartial({
-        vault: ctx.vault,
-        owner: ctx.owner.publicKey,
-        token: ctx.vaultUsdc,
-        tokenProgram: TOKEN_PROG,
-      })
-      .instruction(),
-  );
-  tx.add(
-    await ctx.program.methods
-      .closeVault()
-      .accountsPartial({ vault: ctx.vault, owner: ctx.owner.publicKey })
-      .instruction(),
-  );
-  await sendJournaled(ctx, "cleanup", tx, [ctx.owner], {
-    withdrawn: state.token.amount.toString(),
-    expectedRentToOwner: rent,
-    ownerLamportsBefore: state.ownerLamports,
-  });
-  const [afterInfos, ownerLamports, sessionLamports] = await Promise.all([
-    ctx.conn.getMultipleAccountsInfo([ctx.vault, ctx.vaultUsdc], "confirmed"),
-    ctx.conn.getBalance(ctx.owner.publicKey, "confirmed"),
-    ctx.conn.getBalance(ctx.session.publicKey, "confirmed"),
-  ]);
-  assert(
-    afterInfos.every((info) => !info),
-    "Cleanup did not close both accounts",
-  );
-  assert.equal(
-    ownerLamports,
-    state.ownerLamports + rent,
-    "Rent refund did not reach owner",
-  );
-  assert.equal(sessionLamports, 0);
+    await sendJournaled(ctx, "cleanup", tx, [ctx.owner], details);
+  } else {
+    // There is no valid zero-value withdraw instruction to send. Persist a
+    // terminal marker anyway, so a later --setup/--spin cannot reuse this run.
+    ctx.journal.cleanupWithoutTransaction = { ...details, completedAt: now() };
+    ctx.save();
+  }
+  await verifyCleanup(ctx, details);
   ctx.journal.cleanupVerifiedAt = now();
   ctx.save();
-  console.log(
-    `Cleanup verified: ${state.token.amount} base units returned to sponsor; ${rent} rent lamports returned to owner`,
-  );
 }
 
 async function status(ctx) {
@@ -936,6 +956,8 @@ module.exports = {
   sendJournaled,
   reconcile,
   saveJson,
+  cleanup,
+  assertRunOpen,
 };
 if (require.main === module)
   main().catch((error) => {
