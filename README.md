@@ -8,27 +8,38 @@ to the owner's wallet.
 
 ## Release and deployment status
 
-This tree contains the **seven-instruction Day 1 program**. It removes
-`close_vault` and `close_token_account` so the owner cannot reclaim the
-sponsored rent of the vault and its standard ATA. This change has **not
-been deployed**. Config/Vault layouts and the remaining instruction ABIs
-are unchanged from the nine-instruction Day 1 release, allowing an upgrade
-at the same program id without recreating accounts or moving balances.
+This tree contains the **seven-instruction Day 1 program**, upgraded on
+**devnet on 2026-11-06** at the existing address
+[`FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt`](https://explorer.solana.com/address/FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt?cluster=devnet).
+The [upgrade transaction](https://explorer.solana.com/tx/3mE8cCj1x49KfG68UhkgA86RtqyvBdHQcbcMpBayiCUJUhMEKTgM3aaWC8jL3V7LZrb5yXNkpx9FtUp2uVZB9VKc?cluster=devnet)
+is finalized at slot `519103327`. It removes `close_vault` and
+`close_token_account` so the owner cannot reclaim the sponsored rent of
+the vault and its standard ATA. Config/Vault layouts and the remaining
+instruction ABIs are unchanged from the preceding nine-instruction release;
+no account recreation or balance migration was needed.
 
-The existing **nine-instruction release was deployed to devnet on
-2026-11-02** at
-[`FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt`](https://explorer.solana.com/address/FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt?cluster=devnet),
-slot `517670608`.
-The last verified deployed sBPF v3 executable matches the reviewed
-367,392-byte artifact:
-SHA-256 `6492ac4c8465d0724b8666fde81da1a0542f02f62253e75415208aa7954b4260`.
+The deployed sBPF v3 executable matches the reviewed 350,104-byte artifact:
+SHA-256 `db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97`.
 ProgramData is `Fqm28fSfaeCj6zPVjGBGdJq5kEiqz56HNnH4Bmq7fhg3`, with
-400,000 bytes allocated for code and a verified zero-filled tail. Upgrade
-authority is the devnet test signer
-`CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31`. A separate mainnet
-program id and deployment configuration are still to be selected.
+400,000 bytes allocated for code and a verified 49,896-byte zero-filled tail.
+Upgrade authority remains the devnet test signer
+`CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31`; the deployment buffer is
+closed. The Config and all three existing vaults with their canonical ATAs
+retained their exact data and lamport balances across the upgrade checks.
+A separate mainnet program id and deployment configuration are still to be selected.
 
-The new Config was initialized and read back successfully on devnet:
+Post-upgrade RPC simulations rejected both removed instructions with error
+101, accepted `update_vault`, `withdraw_token` and `purchase_pack`, and
+rejected a SOL withdrawal below the vault's rent floor with error 6017.
+Signature verification was disabled for these simulations; no user
+transaction was submitted. This was not a new live CC/card/Gasless e2e run.
+Upgrade evidence is recorded locally in
+`target/retain-rent/deployment/verified.json`, read slot `519103631`.
+
+The preceding nine-instruction release was deployed on 2026-11-02 at slot
+`517670608`; its artifact and live CC smoke remain historical evidence below.
+
+The existing Config was preserved and read back successfully after the upgrade:
 
 | Parameter | Verified value |
 |---|---|
@@ -50,7 +61,7 @@ The full custody implementation is preserved at Git tag **`custody-full`**
 last recorded at slot `499213881`. It has not been upgraded to this tree.
 Use the archived IDL for that program, not this tree's IDL.
 
-Deployment evidence is recorded locally in
+Historical deployment evidence is recorded locally in
 `target/verification/day1-devnet-deployment.json`. A historical smoke of the
 nine-instruction release completed
 sponsored onboarding → 55 dev-USDC funding → `pokemon_50` purchase → Core
@@ -219,7 +230,7 @@ they do not automatically make an arbitrary upgrade compatible.
 
 | Area | Full custody release (`custody-full`) | Day 1 build |
 |---|---|---|
-| Program | Existing devnet `29agFEru…`, unchanged | Devnet `FKWs2cd5…`; seven-instruction upgrade pending; separate mainnet id later |
+| Program | Existing devnet `29agFEru…`, unchanged | Devnet `FKWs2cd5…`; seven-instruction upgrade at slot `519103327`; separate mainnet id later |
 | Instructions | 18 | 7 |
 | Five retained user instructions | Vault creation/update, purchase and generic owner withdrawals | Same names, discriminators, arguments and account order/flags; different program/PDA addresses from custody |
 | `initialize_config` | Gacha wallet, two treasuries, corridor, delegation flag | Two treasuries and corridor only; same discriminator and account list |
@@ -379,7 +390,7 @@ identity. The check needs no Git tag lookup or RPC. It also validates the intern
 that file exists. Binary, generated IDL and committed IDL must correspond to
 the same source.
 
-**Closure-removal build from 2026-11-05, rechecked on 2026-11-06 (not deployed):**
+**Closure-removal build from 2026-11-05, rechecked and deployed to devnet on 2026-11-06:**
 
 | Artifact | SHA-256 | Execution checks |
 |---|---|---|
@@ -454,7 +465,7 @@ VAULT_SBF_PATH="$PWD/target/retain-rent/deploy-v3/tangem_gacha_vault.so" \
 bash scripts/test_v3.sh
 ```
 
-The separate output directory preserves the recorded devnet artifact.
+The separate output directory preserves the historical nine-instruction artifact.
 For a fully cached environment, add `--offline` before the `-- --locked`
 separator. `test_v3.sh` verifies ELF metadata and IDL, starts an isolated
 local validator on RPC/faucet ports 18999/19900 with dynamic ports
@@ -470,10 +481,11 @@ The deployment-specific scripts are
 [`day1_smoke.js`](scripts/devnet/day1_smoke.js). They pin the new devnet
 program, test mint, treasury accounts and test signer; they cannot be reused
 for another cluster or a locally generated program identity unchanged. The
-initializer's artifact checks still pin the recorded nine-instruction deployment. Updating
-the program later requires recording and verifying the new artifact and
-updating those pins; this source change alone does not authorize a new binary
-on the live cluster. The smoke uses only retained instructions, so it can
+initializer's artifact checks pin the verified seven-instruction deployment
+at `target/retain-rent/deploy-v3/tangem_gacha_vault.so`. `--check` confirmed
+the existing Config without sending a transaction after this upgrade. Future
+upgrades require recording and verifying the new artifact and updating those
+pins. The smoke uses only retained instructions, so it can
 run against either release; a successful smoke alone does not prove that
 closure has been disabled. Verify the deployed binary separately.
 
