@@ -14,7 +14,15 @@ which is open and requires review. Repository `main` still contains the
 preceding nine-instruction release (`46c28d9`); use the PR's IDL for the
 current devnet deployment. The deployed contract source is `8943058`;
 `28077e5` records the deployment and updates the operational artifact pin.
-Mainnet deployment and external audit completion have not been recorded.
+The same seven-instruction program is also deployed on **mainnet**, under
+the separate identity
+[`AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk`](https://explorer.solana.com/address/AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk).
+Config initialization is finalized. This is the agreed temporary deployment
+for mainnet integration tests; external audit completion is not recorded.
+Use the [mainnet source and IDL](https://github.com/tangem-developments/tangem-collector-crypt-contracts/tree/deploy/mainnet-day1)
+for that environment and PR #4's IDL for devnet. The IDL's `address` and
+`initialize_config` program account must match the selected environment.
+See [Mainnet deployment](#mainnet-deployment) for its settings and evidence.
 
 This tree contains the **seven-instruction Day 1 program**, upgraded on
 **devnet on 2026-11-06** at the existing address
@@ -34,7 +42,7 @@ Upgrade authority remains the devnet test signer
 `CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31`; the deployment buffer is
 closed. The Config and all three existing vaults with their canonical ATAs
 retained their exact data and lamport balances across the upgrade checks.
-A separate mainnet program id and deployment configuration are still to be selected.
+The separate mainnet deployment below uses its own binary, IDL and PDAs.
 
 Post-upgrade RPC simulations rejected both removed instructions with error
 101, accepted `update_vault`, `withdraw_token` and `purchase_pack`, and
@@ -241,7 +249,7 @@ they do not automatically make an arbitrary upgrade compatible.
 
 | Area | Full custody release (`custody-full`) | Day 1 build |
 |---|---|---|
-| Program | Existing devnet `29agFEru…`, unchanged | Devnet `FKWs2cd5…`; seven-instruction upgrade at slot `519103327`; separate mainnet id later |
+| Program | Existing devnet `29agFEru…`, unchanged | Devnet `FKWs2cd5…`, slot `519103327`; mainnet `AQEdKVxX…`, slot `466146211` |
 | Instructions | 18 | 7 |
 | Five retained user instructions | Vault creation/update, purchase and generic owner withdrawals | Same names, discriminators, arguments and account order/flags; different program/PDA addresses from custody |
 | `initialize_config` | Gacha wallet, two treasuries, corridor, delegation flag | Two treasuries and corridor only; same discriminator and account list |
@@ -349,10 +357,12 @@ JavaScript lockfile. Avoid a blanket dependency update: the existing Anchor,
 Solana and LiteSVM versions must remain mutually compatible. Metaplex
 fixtures and NFT-specific dependencies are not part of the Day 1 build.
 
-The local/devnet program keypair is private and untracked:
-`keys/tangem_gacha_vault-day1-keypair.json`. For a maintainer's local run,
-copy that keypair to `target/deploy/tangem_gacha_vault-keypair.json` before
-Anchor creates another identity. Mainnet uses a separate keypair.
+The deployment program keypairs are private and untracked. Devnet uses
+`keys/tangem_gacha_vault-day1-keypair.json`; mainnet uses the separate
+`keys/tangem_gacha_vault-mainnet-keypair.json`. Check the source and IDL
+identity in the selected branch before building. Local tests can preload
+the executable at genesis and do not require either deployment's private
+program key. Use a separate local-test payer.
 
 An external clone needs no maintainer key. To use its own local identity,
 generate a program keypair in the ignored build directory (do not overwrite
@@ -545,86 +555,95 @@ Never delete a journal to retry a transaction.
 helpers; `vault_spin.js` uses one key for owner/session and is not the
 distinct-role sponsorship smoke.
 
-## Mainnet preparation
+## Mainnet deployment
 
-Mainnet is a new deployment under a separate program identity. A read-only
-network check on 2026-11-06 at finalized slot `466089673` confirmed sBPF v3
-support and the native USDC mint below. It did not deploy, initialize or
-fund anything. Deployment inputs and their current status:
+Deployed on **2026-11-06** for the team's controlled mainnet integration
+tests, with the same seven instructions as devnet. The source revision is
+`9c6225d28f77e78e39e717cebe8d38d722d50067`; the only contract-source change
+from devnet is the program identity and its comment. Instructions, account
+layouts and authorization rules are unchanged.
 
-| Input | Required value or decision |
+The [deployment](https://explorer.solana.com/tx/4XNTYNbku3DzwASTUxMV7o4GJoQLEsJskNanMJPt2GD8sX71fUq9azmD7YVaRoadqAzPpUfkY5JHdYJTkMJGWeZ1)
+finalized at slot `466146211`. The [initialization](https://explorer.solana.com/tx/5o41k5eztUGokXjd4e5nNwxQ8eSqQvyiBvknonXsyZqAhSoZGNLkanCMSBg1XBNVKaP29YthqqLY4XkkSTyjkaJw)
+atomically created Tangem's fee ATA and Config, and finalized at slot
+`466146657`. Both recipients' native-USDC accounts and all Config fields
+were verified from finalized state.
+
+| Parameter | Verified mainnet value |
 |---|---|
-| Program identity | Fresh mainnet keypair and recorded public program id; do not reuse devnet keys |
-| Mint | Native Solana USDC `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, legacy SPL, 6 decimals; verify again before initialization |
-| CC treasury | CC confirmed wallet `GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3`; use its existing native-USDC ATA `D9CEogjHA6CpS12F8St9zpSco7pQKJB5uR1RqDsuzQZk` for `gacha_usdc_account` |
-| Tangem fee treasury | Confirmed Tangem wallet `DxwnCKZohmE4A4GxkEWhg9mmr4wZcS4ex1hpkx6XW6t8`; create/verify native-USDC ATA `F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB` before setting `fee_usdc_account` |
-| Fee policy | Agreed `min_fee_bps` / `max_fee_bps`; devnet 100–500 bps is not a production decision |
-| Governance | Initial and final admin/upgrade-authority addresses and working signer/multisig paths |
-| Funding | Deployment payer, maximum SOL spend, e2e USDC budget and Gasless sponsor/policy |
+| Program | `AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk` |
+| ProgramData | `F2fgUBDYjnwfi54mG5Ew3TX4UFSr5CKQ37JwthQfWoJ5` |
+| Config PDA | `6KYqD3JnqeqGVQfF2f5FrxKKNuKvsb1LS2TFrd25o6C7` |
+| Native USDC mint | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, legacy SPL, 6 decimals |
+| CC wallet | `GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3` |
+| `gacha_usdc_account` | `D9CEogjHA6CpS12F8St9zpSco7pQKJB5uR1RqDsuzQZk` |
+| Tangem fee wallet | `DxwnCKZohmE4A4GxkEWhg9mmr4wZcS4ex1hpkx6XW6t8` |
+| `fee_usdc_account` | `F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB` |
+| Temporary admin / upgrade authority / deployment payer | `CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31` |
+| Fee corridor / pause | 100–500 bps (1–5%) / `false` |
 
-The native mint is listed in [Circle's official address registry](https://developers.circle.com/stablecoins/usdc-contract-addresses).
-The mint is immutable in the current program. Treasury fields contain token
-accounts, not wallet addresses; a valid USDC account is not proof that its
-recipient is CC or Tangem. Verify the business-approved owner as well as the
-account's mint, program and usable state before initializing Config.
-
-Both recipient roles were clarified on 2026-11-06: the maintainer confirmed
-`Dxwn…` belongs to Tangem, and Collector Crypt confirmed `GachaNgy…` as its
-mainnet wallet for spins. The corresponding USDC ATAs above are the Config
-values; the wallet addresses themselves are not token-transfer destinations.
-At the latest recorded finalized read (`466104879`), neither the Tangem
-wallet account nor its ATA existed. Create and verify the fee ATA before
-initializing Config. No accounts were created or funded during these checks.
-
-CC's USDC treasury is also listed in its
+The corridor constrains the fee supplied with each purchase; it does not
+select a machine's commercial rate. Treasury fields are token accounts,
+not the wallets that own them. The maintainer confirmed the Tangem wallet;
+CC confirmed its wallet for spins and lists the treasury in its
 [official address table](https://docs.collectorcrypt.com/gacha/cc-buyback#addresses).
-The same RPC read verified that it is the canonical native-USDC ATA of
-`GachaNgy…`, initialized and not frozen. Recheck both token accounts' mint,
-authority and usable state immediately before mainnet initialization.
+The native mint is listed in [Circle's registry](https://developers.circle.com/stablecoins/usdc-contract-addresses).
 
-Prepare and execute the deployment in this order:
+The deployed **350,104-byte sBPF v3** artifact has SHA-256
+`559d8685db96352f7aa6e9e09afd66bc3e10cfbec7c5e8435aa18060f7098955`.
+Its exact bytes and the 49,896-byte zero tail within the 400,000-byte code
+allocation were checked on chain; the deployment buffer is closed.
+The [mainnet IDL](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/deploy/mainnet-day1/idl/tangem_gacha_vault.json)
+has SHA-256 `3726cd9a1cc44d4f62252d74ffb34597e40d7ecee4e4e30c732cfc5b75f029e0`.
+Do not use the devnet IDL's embedded addresses for mainnet.
 
-1. Fix the release source revision and the parameters above. Keep devnet
-   artifacts and transaction journals intact. Use a separate build/checkout
-   for the mainnet identity, regenerate the matching IDL and run the ABI,
-   build and runtime checks against that exact new executable. Changing the
-   program id changes the binary hash, IDL address and PDA addresses; the
-   current devnet hash does not certify a mainnet build.
-2. Prepare a mainnet-specific preflight and transaction journal. Check the
-   cluster genesis, current runtime, rent, treasury accounts, signer paths
-   and funded budget. The devnet initializer/smoke are hard-pinned to devnet;
-   changing only their RPC URL is insufficient.
-3. Deploy the selected executable, then verify finalized deployment evidence,
-   executable bytes and upgrade authority. Wait beyond its deployment slot
-   before invoking it. `initialize_config` must be signed by the **current
-   upgrade authority**, which also funds Config rent and becomes its initial
-   admin. It initializes `paused = false`; include a following
-   `update_config(paused = true)` in the same transaction if rollout should
-   begin with purchases paused.
-4. Read back all Config fields. Admin transfer through `update_config` and
-   loader upgrade-authority transfer are separate operations: verify both
-   final authorities and their ability to sign. A stated Squads plan alone
-   does not configure either role. Keep the program upgradeable for audit
-   fixes; do not use `--final` in this rollout.
-5. Distribute the mainnet program id, matching IDL, Config/PDA parameters and
-   integration guide. If purchases were paused, the admin unpauses for the
-   agreed test and restores the intended pause state after reconciliation.
-   Run a bounded onboarding → funding → sponsored purchase
-   → owner prize delivery → owner withdrawal with the actual mobile/card and
-   Gasless path. Verify turbo/buyback/redemption separately where required.
+Before deployment, all **25 TypeScript integration tests** passed against
+this exact executable on local Agave 4.4.0. The 13 mainnet initializer tests,
+TypeScript compilation and interface/layout checks also passed. The earlier
+33 Rust tests cover the devnet build; they were not rerun against this
+mainnet artifact. No live mainnet pack purchase, card/mobile or central
+Gasless e2e was performed during deployment.
 
-For planning only, the 2026-11-06 RPC rent quote for a 400,000-byte code
-allocation plus Program and Config accounts totaled **2.035246120 SOL**.
-This excludes transaction fees, treasury/user ATA creation and e2e funds;
-it is not a final funding request. Recalculate against the selected mainnet
-artifact/allocation immediately before deployment. Under the initial loader-v3
-deploy flow, buffer funding is reused for ProgramData, so do not count that
-deposit twice. See the [Solana deployment guide](https://solana.com/docs/programs/deploying)
-for deployment and authority commands.
+The [mainnet manifest](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/deploy/mainnet-day1/deployments/mainnet.json)
+pins the genesis hash, source, executable, IDL and agreed Config values.
+The [initializer](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/deploy/mainnet-day1/scripts/mainnet/initialize_config.js)
+defaults to read-only checks. Run from the mainnet checkout with the pinned
+artifact present:
 
-Mainnet integration testing, external audit/fixes and public product launch
-are separate milestones. No external audit report or completed real
-card/mobile/Gasless e2e is established by the current repository checks.
+```bash
+node scripts/mainnet/initialize_config.js --manifest deployments/mainnet.json --check
+node --test scripts/mainnet/initialize_config.test.js
+```
+
+The completed initialization has a durable signed-transaction journal;
+keep it intact. Do not replace its manifest or delete the journal to retry
+an uncertain transaction. The devnet scripts remain pinned to devnet and
+cannot initialize this deployment by changing only the RPC URL.
+
+Total payer decrease for deployment plus initialization was
+**2.038584559 SOL**, including account rent and transaction fees. The payer
+held **0.045822433 SOL** immediately afterward. Program, ProgramData, Config
+and fee-ATA rent totaled 2.036734560 SOL. The balance decrease beyond rent
+was approximately 0.00185 SOL; fees for all upload transactions were not
+summed individually. These are deployment costs, not a funded e2e budget.
+
+Local evidence is under `target/mainnet-2026-11-06/`: the deployment report,
+build/runtime-test logs, isolated source checkout and its
+`target/mainnet-initialization/config.finalized.json`. Public release
+metadata is recorded alongside the manifest on the mainnet branch.
+
+The program remains upgradeable. As agreed for this temporary deployment,
+admin and upgrade authority use the existing deployer key; **Squads 2/2 is
+not configured yet**. Before the production rollout, complete the external
+audit and fixes, settle the final fee policy, and configure and verify the
+planned governance. Config admin transfer and program upgrade-authority
+transfer are separate operations.
+
+Next, distribute the mainnet IDL and addresses to backend/mobile/Gasless,
+then run the agreed bounded e2e flow: onboarding, funding, sponsored
+purchase, prize delivery to owner and withdrawal. Turbo, buyback and
+redemption require their own integration checks. External audit and public
+product launch remain separate milestones.
 
 ## Public repository mirror
 
