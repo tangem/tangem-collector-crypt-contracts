@@ -8,6 +8,9 @@ to the owner's wallet.
 
 ## Release and deployment status
 
+Mainnet candidate identity: `AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk`. Built separately from devnet; deployment pending.
+
+
 Status checked on **2026-11-06**: the closure-removal changes are in
 [PR #4](https://github.com/tangem-developments/tangem-collector-crypt-contracts/pull/4),
 which is open and requires review. Repository `main` still contains the

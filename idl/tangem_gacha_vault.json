@@ -1,5 +1,5 @@
 {
-  "address": "FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt",
+  "address": "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk",
   "metadata": {
     "name": "tangem_gacha_vault",
     "version": "0.1.0",
@@ -171,7 +171,7 @@
             "Gate initialization to the program's upgrade authority so the config",
             "admin cannot be front-run between deploy and init."
           ],
-          "address": "FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt"
+          "address": "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk"
         },
         {
           "name": "program_data"
