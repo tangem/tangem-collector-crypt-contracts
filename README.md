@@ -556,8 +556,8 @@ fund anything. Deployment inputs and their current status:
 |---|---|
 | Program identity | Fresh mainnet keypair and recorded public program id; do not reuse devnet keys |
 | Mint | Native Solana USDC `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, legacy SPL, 6 decimals; verify again before initialization |
-| CC treasury | CC-confirmed mainnet USDC token account and its expected owner |
-| Tangem fee treasury | Supplied wallet `DxwnCKZohmE4A4GxkEWhg9mmr4wZcS4ex1hpkx6XW6t8`; canonical USDC ATA `F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB` still needs creation |
+| CC treasury | CC publishes mainnet USDC account `D9CEogjHA6CpS12F8St9zpSco7pQKJB5uR1RqDsuzQZk`, owned by `GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3`; verified on-chain, confirm the payment route for this integration before init |
+| Tangem fee treasury | Role/address to be confirmed; do not assign the supplied `Dxwn…` wallet to either treasury without clarification |
 | Fee policy | Agreed `min_fee_bps` / `max_fee_bps`; devnet 100–500 bps is not a production decision |
 | Governance | Initial and final admin/upgrade-authority addresses and working signer/multisig paths |
 | Funding | Deployment payer, maximum SOL spend, e2e USDC budget and Gasless sponsor/policy |
@@ -568,11 +568,21 @@ accounts, not wallet addresses; a valid USDC account is not proof that its
 recipient is CC or Tangem. Verify the business-approved owner as well as the
 account's mint, program and usable state before initializing Config.
 
-The supplied Tangem fee wallet is a valid on-curve address. At finalized
-slot `466091205`, neither the wallet account nor its canonical USDC ATA
-existed on mainnet. Create and verify the ATA before Config initialization;
-`fee_usdc_account` must contain the ATA address above, not the wallet address.
-This check did not create or fund either account.
+The supplied wallet `DxwnCKZohmE4A4GxkEWhg9mmr4wZcS4ex1hpkx6XW6t8` has an
+**unconfirmed business owner and role**. The earlier Tangem fee label was
+based on a user description that has since been questioned. The quoted team
+message only calls it a Solana address for tests/production; it does not
+identify principal versus fee routing. Its derived native-USDC ATA is
+`F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB`. At finalized slot `466104879`,
+neither account existed; no accounts were created or funded. Neither address
+is approved here for `gacha_usdc_account` or `fee_usdc_account`.
+
+CC's published USDC treasury is listed in its
+[official address table](https://docs.collectorcrypt.com/gacha/cc-buyback#addresses).
+The same RPC read verified that it is the canonical native-USDC ATA of
+`GachaNgy…`, initialized and not frozen. Public documentation and on-chain
+ownership identify this standard CC route; they do not establish ownership
+or purpose of the separate `Dxwn…` wallet.
 
 Prepare and execute the deployment in this order:
 
