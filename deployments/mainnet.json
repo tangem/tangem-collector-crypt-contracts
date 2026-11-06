@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "rpc": "https://api.mainnet-beta.solana.com",
+  "genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  "source_commit": "9c6225d28f77e78e39e717cebe8d38d722d50067",
+  "program_id": "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk",
+  "program_data": "F2fgUBDYjnwfi54mG5Ew3TX4UFSr5CKQ37JwthQfWoJ5",
+  "config": "6KYqD3JnqeqGVQfF2f5FrxKKNuKvsb1LS2TFrd25o6C7",
+  "upgrade_authority": "CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31",
+  "admin": "CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31",
+  "payer": "CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31",
+  "usdc_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "gacha_owner": "GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3",
+  "gacha_usdc_account": "D9CEogjHA6CpS12F8St9zpSco7pQKJB5uR1RqDsuzQZk",
+  "fee_owner": "DxwnCKZohmE4A4GxkEWhg9mmr4wZcS4ex1hpkx6XW6t8",
+  "fee_usdc_account": "F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB",
+  "min_fee_bps": 100,
+  "max_fee_bps": 500,
+  "paused": false,
+  "artifact": {
+    "path": "../target/deploy-v3/tangem_gacha_vault.so",
+    "sha256": "559d8685db96352f7aa6e9e09afd66bc3e10cfbec7c5e8435aa18060f7098955",
+    "bytes": 350104,
+    "allocated_code_bytes": 400000
+  },
+  "idl": {
+    "path": "../idl/tangem_gacha_vault.json",
+    "sha256": "3726cd9a1cc44d4f62252d74ffb34597e40d7ecee4e4e30c732cfc5b75f029e0"
+  },
+  "journal_directory": "../target/mainnet-initialization",
+  "max_initialization_spend_lamports": 5000000
+}
