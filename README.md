@@ -8,13 +8,21 @@ to the owner's wallet.
 
 ## Release and deployment status
 
+Status checked on **2026-11-06**: the closure-removal changes are in
+[PR #4](https://github.com/tangem-developments/tangem-collector-crypt-contracts/pull/4),
+which is open and requires review. Repository `main` still contains the
+preceding nine-instruction release (`46c28d9`); use the PR's IDL for the
+current devnet deployment. The deployed contract source is `8943058`;
+`28077e5` records the deployment and updates the operational artifact pin.
+Mainnet deployment and external audit completion have not been recorded.
+
 This tree contains the **seven-instruction Day 1 program**, upgraded on
 **devnet on 2026-11-06** at the existing address
 [`FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt`](https://explorer.solana.com/address/FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt?cluster=devnet).
 The [upgrade transaction](https://explorer.solana.com/tx/3mE8cCj1x49KfG68UhkgA86RtqyvBdHQcbcMpBayiCUJUhMEKTgM3aaWC8jL3V7LZrb5yXNkpx9FtUp2uVZB9VKc?cluster=devnet)
 is finalized at slot `519103327`. It removes `close_vault` and
-`close_token_account` so the owner cannot reclaim the sponsored rent of
-the vault and its standard ATA. Config/Vault layouts and the remaining
+`close_token_account` so the owner cannot reclaim sponsored rent by closing
+the vault or its standard ATA. Config/Vault layouts and the remaining
 instruction ABIs are unchanged from the preceding nine-instruction release;
 no account recreation or balance migration was needed.
 
@@ -35,6 +43,9 @@ Signature verification was disabled for these simulations; no user
 transaction was submitted. This was not a new live CC/card/Gasless e2e run.
 Upgrade evidence is recorded locally in
 `target/retain-rent/deployment/verified.json`, read slot `519103631`.
+An additional read-only check on 2026-11-06 at slot `519280929` confirmed
+the same executable, upgrade authority and Config settings, with no network
+writes (`scripts/devnet/initialize_config.js --check`).
 
 The preceding nine-instruction release was deployed on 2026-11-02 at slot
 `517670608`; its artifact and live CC smoke remain historical evidence below.
@@ -95,7 +106,7 @@ CC delivery ──────────────────────�
 |---|---|---|
 | `initialize_config` | upgrade authority, initially also admin | Set the mint, two treasury accounts and fee corridor |
 | `update_config` | admin | Change admin, treasuries, fee corridor or purchase pause |
-| `init_vault` | owner and separate payer | Create vault state and set session key/caps |
+| `init_vault` | owner and payer (may be the same key) | Create vault state and set session key/caps |
 | `update_vault` | owner | Rotate the session key and/or change caps |
 | `purchase_pack` | session key | Pay pack price and fee atomically |
 | `withdraw_token` | owner | Transfer supported tokens from a vault-owned token account |
@@ -277,17 +288,25 @@ transaction that reaches execution can still incur its network fee.
 
 Neither vault state nor vault-owned token accounts can be closed through
 this build. The owner cannot sign directly for the vault PDA to close its
-standard ATA through the Token Program. The rent deposit remains in these
-accounts; neither the owner nor Tangem can recover it through this version.
+standard ATA through the Token Program. There is no closure refund to the
+owner or Tangem in this version.
 `withdraw_sol` only transfers SOL above the vault state's rent floor, not
-lamports held in a token account. Any future rent-recovery path requires a
-separate program change.
+lamports held in a token account. The floor is the **current** network rent
+minimum, not a recorded original contribution: overfunding or a later
+decrease in the rent minimum can leave excess SOL withdrawable by the owner.
+The vault still cannot be closed or reinitialized. Recovering the remaining
+rent or refunding the sponsor requires a separate program change.
 
 To stop using a vault, stop issuing purchases, reconcile pending payments,
 and withdraw supported token balances and any excess vault SOL. The vault
-and its token accounts remain allocated, with session/caps state preserved.
+and its canonical ATA remain allocated, with session/caps state preserved.
 Late arrivals can still be withdrawn through the supported owner paths.
 Unsupported NFTs still have no recovery path.
+
+The retained-rent guarantee concerns vault state and its canonical ATA.
+An arbitrary token account transferred into PDA ownership can retain an
+external close authority; that authority may still close that account under
+Token Program rules. Such accounts are outside the sponsored ATA policy.
 
 This restriction does not apply to the owner's personal ATA. Its owner can
 close it directly through the Token Program. If the service sponsors personal
@@ -400,7 +419,10 @@ the same source.
 The current IDL SHA-256 is
 `1fc2f325e1ede4fb9aef09bd163b78c3832f7be0b5d79a8d39576bc4c1ec8fbf`.
 The 14 offline devnet-script regressions, TypeScript type-check, build guards
-and interface/layout checks also passed. Regressions submit both historical
+and interface/layout checks also passed and were rerun in the post-deployment
+review. Rust execution was last checked on 2026-11-05; the 25-test TypeScript
+suites ran on 2026-11-06. The artifacts and contract source have not changed
+since those runs. Regressions submit both historical
 close instructions with valid owner signatures, verify that rent remains,
 reject a direct SPL close by the owner, and exercise independently encoded
 pre-upgrade account data. These checks sent no devnet/mainnet transactions.
@@ -470,8 +492,9 @@ For a fully cached environment, add `--offline` before the `-- --locked`
 separator. `test_v3.sh` verifies ELF metadata and IDL, starts an isolated
 local validator on RPC/faucet ports 18999/19900 with dynamic ports
 20000–20100, checks the loaded program bytes, runs the TypeScript suite and
-cleans up the validator. `VAULT_SBF_PATH` can override its default v3
-artifact path; the command above selects the new candidate explicitly.
+cleans up the validator. `VAULT_SBF_PATH` is required so the runner cannot
+silently select a historical artifact; the command above selects the
+current candidate explicitly.
 Use a local-test payer keypair; the script sends no devnet or
 mainnet transactions. These local runs do not establish CC live e2e or
 external audit completion.
@@ -488,6 +511,11 @@ upgrades require recording and verifying the new artifact and updating those
 pins. The smoke uses only retained instructions, so it can
 run against either release; a successful smoke alone does not prove that
 closure has been disabled. Verify the deployed binary separately.
+
+The commands below describe the script interface, not a repeatable live test
+sequence. The recorded smoke journal in this checkout is already terminal;
+do not rerun setup/spin or delete it to start another payment. A fresh live
+e2e run needs separately prepared identities, funding and a durable journal.
 
 ```bash
 node scripts/devnet/initialize_config.js --check
@@ -515,13 +543,80 @@ Never delete a journal to retry a transaction.
 
 `scripts/devnet/common.js` and `vault_spin.js` remain historical integration
 helpers; `vault_spin.js` uses one key for owner/session and is not the
-distinct-role sponsorship smoke. Before the first mainnet test, select the
-program id, actual mint, both existing treasury token accounts, fee corridor,
-admin/upgrade roles and sponsor; then initialize and verify those concrete
-values. Record the deployed binary hash and slot after deployment, and run
-the owner-onboarding → sponsored purchase → owner-delivery → withdrawal
-flow against that deployment. Mainnet e2e does not replace the planned
-external audit and fixes before product launch.
+distinct-role sponsorship smoke.
+
+## Mainnet preparation
+
+Mainnet is a new deployment under a separate program identity. A read-only
+network check on 2026-11-06 at finalized slot `466089673` confirmed sBPF v3
+support and the native USDC mint below. It did not deploy, initialize or
+fund anything. Deployment inputs and their current status:
+
+| Input | Required value or decision |
+|---|---|
+| Program identity | Fresh mainnet keypair and recorded public program id; do not reuse devnet keys |
+| Mint | Native Solana USDC `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, legacy SPL, 6 decimals; verify again before initialization |
+| CC treasury | CC-confirmed mainnet USDC token account and its expected owner |
+| Tangem fee treasury | Supplied wallet `DxwnCKZohmE4A4GxkEWhg9mmr4wZcS4ex1hpkx6XW6t8`; canonical USDC ATA `F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB` still needs creation |
+| Fee policy | Agreed `min_fee_bps` / `max_fee_bps`; devnet 100–500 bps is not a production decision |
+| Governance | Initial and final admin/upgrade-authority addresses and working signer/multisig paths |
+| Funding | Deployment payer, maximum SOL spend, e2e USDC budget and Gasless sponsor/policy |
+
+The native mint is listed in [Circle's official address registry](https://developers.circle.com/stablecoins/usdc-contract-addresses).
+The mint is immutable in the current program. Treasury fields contain token
+accounts, not wallet addresses; a valid USDC account is not proof that its
+recipient is CC or Tangem. Verify the business-approved owner as well as the
+account's mint, program and usable state before initializing Config.
+
+The supplied Tangem fee wallet is a valid on-curve address. At finalized
+slot `466091205`, neither the wallet account nor its canonical USDC ATA
+existed on mainnet. Create and verify the ATA before Config initialization;
+`fee_usdc_account` must contain the ATA address above, not the wallet address.
+This check did not create or fund either account.
+
+Prepare and execute the deployment in this order:
+
+1. Fix the release source revision and the parameters above. Keep devnet
+   artifacts and transaction journals intact. Use a separate build/checkout
+   for the mainnet identity, regenerate the matching IDL and run the ABI,
+   build and runtime checks against that exact new executable. Changing the
+   program id changes the binary hash, IDL address and PDA addresses; the
+   current devnet hash does not certify a mainnet build.
+2. Prepare a mainnet-specific preflight and transaction journal. Check the
+   cluster genesis, current runtime, rent, treasury accounts, signer paths
+   and funded budget. The devnet initializer/smoke are hard-pinned to devnet;
+   changing only their RPC URL is insufficient.
+3. Deploy the selected executable, then verify finalized deployment evidence,
+   executable bytes and upgrade authority. Wait beyond its deployment slot
+   before invoking it. `initialize_config` must be signed by the **current
+   upgrade authority**, which also funds Config rent and becomes its initial
+   admin. It initializes `paused = false`; include a following
+   `update_config(paused = true)` in the same transaction if rollout should
+   begin with purchases paused.
+4. Read back all Config fields. Admin transfer through `update_config` and
+   loader upgrade-authority transfer are separate operations: verify both
+   final authorities and their ability to sign. A stated Squads plan alone
+   does not configure either role. Keep the program upgradeable for audit
+   fixes; do not use `--final` in this rollout.
+5. Distribute the mainnet program id, matching IDL, Config/PDA parameters and
+   integration guide. If purchases were paused, the admin unpauses for the
+   agreed test and restores the intended pause state after reconciliation.
+   Run a bounded onboarding → funding → sponsored purchase
+   → owner prize delivery → owner withdrawal with the actual mobile/card and
+   Gasless path. Verify turbo/buyback/redemption separately where required.
+
+For planning only, the 2026-11-06 RPC rent quote for a 400,000-byte code
+allocation plus Program and Config accounts totaled **2.035246120 SOL**.
+This excludes transaction fees, treasury/user ATA creation and e2e funds;
+it is not a final funding request. Recalculate against the selected mainnet
+artifact/allocation immediately before deployment. Under the initial loader-v3
+deploy flow, buffer funding is reused for ProgramData, so do not count that
+deposit twice. See the [Solana deployment guide](https://solana.com/docs/programs/deploying)
+for deployment and authority commands.
+
+Mainnet integration testing, external audit/fixes and public product launch
+are separate milestones. No external audit report or completed real
+card/mobile/Gasless e2e is established by the current repository checks.
 
 ## Public repository mirror
 
