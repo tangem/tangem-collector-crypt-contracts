@@ -507,7 +507,7 @@ fn owner_can_fund_vault_with_separate_sponsor() {
 }
 
 #[test]
-fn session_key_cannot_withdraw_rotate_or_close() {
+fn session_key_cannot_withdraw_or_rotate() {
     let mut w = setup();
     let hot = w.hot.pubkey();
     let instructions = [
@@ -548,26 +548,6 @@ fn session_key_cannot_withdraw_rotate_or_close() {
             }
             .data(),
         },
-        Instruction {
-            program_id: PROGRAM_ID,
-            accounts: accounts::CloseTokenAccountCtx {
-                vault: w.vault,
-                owner: hot,
-                token: w.vault_usdc,
-                token_program: TOKEN_PROGRAM_ID,
-            }
-            .to_account_metas(None),
-            data: instruction::CloseTokenAccount {}.data(),
-        },
-        Instruction {
-            program_id: PROGRAM_ID,
-            accounts: accounts::CloseVault {
-                vault: w.vault,
-                owner: hot,
-            }
-            .to_account_metas(None),
-            data: instruction::CloseVault {}.data(),
-        },
     ];
     let vault_before = w.svm.get_account(&w.vault).unwrap();
     let funds_before = w.svm.get_account(&w.vault_usdc).unwrap();
@@ -596,9 +576,9 @@ fn session_key_cannot_withdraw_rotate_or_close() {
     );
 }
 
-/// Pause stops spending, while the card can rotate and recover every balance.
+/// Pause stops spending, while the card can rotate and recover funds above rent.
 #[test]
-fn paused_vault_still_allows_sponsored_owner_recovery_and_offboarding() {
+fn paused_vault_still_allows_sponsored_owner_recovery_without_releasing_rent() {
     let mut w = setup();
     let mut config_account = w.svm.get_account(&w.config).unwrap();
     let mut cfg = Config::try_deserialize(&mut config_account.data.as_slice()).unwrap();
@@ -656,81 +636,163 @@ fn paused_vault_still_allows_sponsored_owner_recovery_and_offboarding() {
     assert_eq!(w.svm.get_balance(&w.vault).unwrap(), rent);
     assert_eq!(w.svm.get_balance(&w.cold.pubkey()).unwrap(), 1234);
 
-    let ata_rent = w.svm.get_balance(&w.vault_usdc).unwrap();
-    let close_token = Instruction {
+    let vault_before = w.svm.get_account(&w.vault).unwrap();
+    let withdraw_rent = Instruction {
         program_id: PROGRAM_ID,
-        accounts: accounts::CloseTokenAccountCtx {
+        accounts: accounts::WithdrawSol {
             vault: w.vault,
             owner: w.cold.pubkey(),
-            token: w.vault_usdc,
-            token_program: TOKEN_PROGRAM_ID,
+            recipient: w.cold.pubkey(),
         }
         .to_account_metas(None),
-        data: instruction::CloseTokenAccount {}.data(),
+        data: instruction::WithdrawSol { lamports: 1 }.data(),
     };
-    send_owner(&mut w, close_token).expect("owner closes empty ATA while paused");
-    assert!(w
-        .svm
-        .get_account(&w.vault_usdc)
-        .is_none_or(|a| a.data.is_empty()));
-    let close = Instruction {
-        program_id: PROGRAM_ID,
-        accounts: accounts::CloseVault {
-            vault: w.vault,
-            owner: w.cold.pubkey(),
-        }
-        .to_account_metas(None),
-        data: instruction::CloseVault {}.data(),
-    };
-    send_owner(&mut w, close).expect("owner closes vault while paused");
-    assert!(w
-        .svm
-        .get_account(&w.vault)
-        .is_none_or(|a| a.data.is_empty()));
+    let err = send_owner(&mut w, withdraw_rent).expect_err("even one rent lamport stays locked");
+    assert!(err.contains("InsufficientSol"), "{err}");
+    assert_eq!(w.svm.get_account(&w.vault).unwrap(), vault_before);
+    let token = w.svm.get_account(&w.vault_usdc).unwrap();
     assert_eq!(
-        w.svm.get_balance(&w.cold.pubkey()).unwrap(),
-        1234 + ata_rent + rent
+        u64::from_le_bytes(token.data[64..72].try_into().unwrap()),
+        0
+    );
+    assert_eq!(
+        token.lamports,
+        w.svm.minimum_balance_for_rent_exemption(165)
     );
 }
 
-/// Keep the money-account GC guards previously exercised by the rent-sweep
-/// suite, without loading any Metaplex programs or prize fixtures.
+/// Submit the actual historical wire instructions with the owner's valid
+/// signature and an empty ATA: removing client methods alone is insufficient.
 #[test]
-fn close_token_account_rejects_nonempty_or_delegated_accounts() {
+fn removed_close_instructions_cannot_reclaim_sponsored_rent() {
     let mut w = setup();
-    let close = Instruction {
-        program_id: PROGRAM_ID,
-        accounts: accounts::CloseTokenAccountCtx {
-            vault: w.vault,
-            owner: w.cold.pubkey(),
-            token: w.vault_usdc,
-            token_program: TOKEN_PROGRAM_ID,
+    let destination = w.gacha_usdc;
+    send_withdraw(&mut w, destination, 100 * D).expect("empty the sponsored ATA");
+    let vault_before = w.svm.get_account(&w.vault).unwrap();
+    let ata_before = w.svm.get_account(&w.vault_usdc).unwrap();
+    let owner_before = w.svm.get_balance(&w.cold.pubkey()).unwrap_or(0);
+    let instructions = [
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new_readonly(w.vault, false),
+                AccountMeta::new(w.cold.pubkey(), true),
+                AccountMeta::new(w.vault_usdc, false),
+                AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+            ],
+            data: vec![132, 172, 24, 60, 100, 156, 135, 97], // close_token_account
+        },
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(w.vault, false),
+                AccountMeta::new(w.cold.pubkey(), true),
+            ],
+            data: vec![141, 103, 17, 126, 72, 75, 29, 29], // close_vault
+        },
+    ];
+    for paused in [false, true] {
+        let mut config = w.svm.get_account(&w.config).unwrap();
+        config.data[140] = u8::from(paused);
+        w.svm.set_account(w.config, config).unwrap();
+        for instruction in &instructions {
+            let err = send_owner(&mut w, instruction.clone())
+                .expect_err("removed instruction must fail at dispatch");
+            assert!(err.contains("InstructionFallbackNotFound"), "{err}");
+            assert!(err.contains("101"), "{err}");
+            assert_eq!(w.svm.get_account(&w.vault).unwrap(), vault_before);
+            assert_eq!(w.svm.get_account(&w.vault_usdc).unwrap(), ata_before);
+            assert_eq!(
+                w.svm.get_balance(&w.cold.pubkey()).unwrap_or(0),
+                owner_before
+            );
         }
-        .to_account_metas(None),
-        data: instruction::CloseTokenAccount {}.data(),
+    }
+}
+
+/// The owner key cannot bypass the vault program with a direct SPL close.
+#[test]
+fn owner_cannot_close_the_vault_ata_through_token_program() {
+    let mut w = setup();
+    let destination = w.gacha_usdc;
+    send_withdraw(&mut w, destination, 100 * D).expect("empty the sponsored ATA");
+    let before = w.svm.get_account(&w.vault_usdc).unwrap();
+    let ix = Instruction {
+        program_id: TOKEN_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(w.vault_usdc, false),
+            AccountMeta::new(w.cold.pubkey(), false),
+            AccountMeta::new_readonly(w.cold.pubkey(), true),
+        ],
+        data: vec![9], // SPL CloseAccount, signed by owner instead of vault PDA
     };
-    let err = send_owner(&mut w, close.clone()).expect_err("balance must be recovered first");
-    assert!(err.contains("TokenAccountNotEmpty"), "{err}");
+    let err = send_owner(&mut w, ix).expect_err("only vault PDA can authorize closing its ATA");
+    assert!(err.contains("owner does not match"), "{err}");
+    assert_eq!(w.svm.get_account(&w.vault_usdc).unwrap(), before);
+    assert_eq!(w.svm.get_balance(&w.cold.pubkey()).unwrap_or(0), 0);
+}
 
-    // A valid empty SPL account can retain a delegate. Plant this legacy
-    // token state directly: the Day 1 program never grants SPL delegation.
-    let mut token = w.svm.get_account(&w.vault_usdc).unwrap();
-    let rent = token.lamports;
-    token.data[64..72].copy_from_slice(&0u64.to_le_bytes());
-    token.data[72..76].copy_from_slice(&1u32.to_le_bytes());
-    token.data[76..108].copy_from_slice(Pubkey::new_unique().as_ref());
-    token.data[121..129].copy_from_slice(&0u64.to_le_bytes());
-    w.svm.set_account(w.vault_usdc, token.clone()).unwrap();
-    let err = send_owner(&mut w, close.clone()).expect_err("delegate must be revoked first");
-    assert!(err.contains("DelegateStillSet"), "{err}");
-    assert_eq!(w.svm.get_account(&w.vault_usdc).unwrap().data, token.data);
+/// Independently assemble the exact state bytes deployed before closure was
+/// removed. Executing against these accounts must need no reinitialization or
+/// migration, and must retain the existing spending counter and reserves.
+#[test]
+fn existing_day1_account_bytes_remain_usable_without_migration() {
+    let mut w = setup();
+    let (_, config_bump) = Pubkey::find_program_address(&[b"config"], &PROGRAM_ID);
+    let (_, vault_bump) =
+        Pubkey::find_program_address(&[b"vault", w.cold.pubkey().as_ref()], &PROGRAM_ID);
+    // Config: discriminator, four keys, fee corridor, paused, bump, reserve.
+    let mut config_bytes = vec![155, 12, 170, 224, 30, 250, 204, 130];
+    for key in [w.payer.pubkey(), w.mint, w.gacha_usdc, w.fee_usdc] {
+        config_bytes.extend_from_slice(key.as_ref());
+    }
+    config_bytes.extend_from_slice(&0u16.to_le_bytes());
+    config_bytes.extend_from_slice(&1_000u16.to_le_bytes());
+    config_bytes.extend_from_slice(&[0, config_bump]);
+    config_bytes.extend_from_slice(&[0xC3; 32]);
+    assert_eq!(config_bytes.len(), 174);
+    let mut config = w.svm.get_account(&w.config).unwrap();
+    config.data = config_bytes.clone();
+    w.svm.set_account(w.config, config).unwrap();
 
-    token.data[72..76].copy_from_slice(&0u32.to_le_bytes());
-    w.svm.set_account(w.vault_usdc, token).unwrap();
-    send_owner(&mut w, close).expect("empty, delegate-free account closes");
-    assert!(w
-        .svm
-        .get_account(&w.vault_usdc)
-        .is_none_or(|a| a.data.is_empty()));
-    assert_eq!(w.svm.get_balance(&w.cold.pubkey()).unwrap(), rent);
+    // Vault: discriminator, owner, session, caps, spent, day, bump, reserve.
+    let mut vault_bytes = vec![211, 8, 232, 43, 2, 152, 117, 119];
+    vault_bytes.extend_from_slice(w.cold.pubkey().as_ref());
+    vault_bytes.extend_from_slice(w.hot.pubkey().as_ref());
+    for value in [D, D, D / 4] {
+        vault_bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    vault_bytes.extend_from_slice(&100i64.to_le_bytes());
+    vault_bytes.push(vault_bump);
+    vault_bytes.extend_from_slice(&[0xA7; 32]);
+    assert_eq!(vault_bytes.len(), 137);
+    let mut vault = w.svm.get_account(&w.vault).unwrap();
+    vault.data = vault_bytes.clone();
+    w.svm.set_account(w.vault, vault).unwrap();
+
+    send_spin(&mut w, D / 4, 90).expect("existing accounts allow a purchase");
+    vault_bytes[88..96].copy_from_slice(&(D / 2).to_le_bytes());
+    assert_eq!(w.svm.get_account(&w.vault).unwrap().data, vault_bytes);
+    assert_eq!(w.svm.get_account(&w.config).unwrap().data, config_bytes);
+    // The old spending counter cannot be reset by the upgrade.
+    let err = send_spin(&mut w, D / 2 + 1, 91).expect_err("preserved daily cap is enforced");
+    assert!(err.contains("ExceedsDailyCap"), "{err}");
+    let destination = w.gacha_usdc;
+    send_withdraw(&mut w, destination, 100 * D - D / 4)
+        .expect("owner can recover the existing token balance");
+    assert_eq!(w.svm.get_account(&w.vault).unwrap().data, vault_bytes);
+    assert_eq!(w.svm.get_account(&w.config).unwrap().data, config_bytes);
+    assert_eq!(
+        w.svm.get_balance(&w.vault).unwrap(),
+        w.svm.minimum_balance_for_rent_exemption(137),
+    );
+    let token = w.svm.get_account(&w.vault_usdc).unwrap();
+    assert_eq!(
+        u64::from_le_bytes(token.data[64..72].try_into().unwrap()),
+        0
+    );
+    assert_eq!(
+        token.lamports,
+        w.svm.minimum_balance_for_rent_exemption(165)
+    );
 }

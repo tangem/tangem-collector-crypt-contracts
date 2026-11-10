@@ -1,4 +1,6 @@
 // Initialize only the pinned Day 1 DEVNET deployment. Never updates a Config.
+// Pins the reviewed seven-instruction upgrade artifact; --check succeeds only
+// once the deployed bytes match. Any different build is intentionally rejected.
 // node scripts/devnet/initialize_config.js --check   (no network writes)
 // node scripts/devnet/initialize_config.js --execute
 // Signed bytes are durably journaled before submission. An interrupted run
@@ -41,9 +43,12 @@ const [PROGRAM_DATA] = PublicKey.findProgramAddressSync(
   [PROGRAM.toBuffer()],
   LOADER,
 );
-const ARTIFACT = path.join(REPO, "target/deploy-v3/tangem_gacha_vault.so");
+const ARTIFACT = path.join(
+  REPO,
+  "target/retain-rent/deploy-v3/tangem_gacha_vault.so",
+);
 const ARTIFACT_SHA =
-  "6492ac4c8465d0724b8666fde81da1a0542f02f62253e75415208aa7954b4260";
+  "db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97";
 const DIRECTORY = path.join(REPO, "target/verification/day1-config");
 const JOURNAL = path.join(DIRECTORY, "initialize-config.transaction.json");
 const SNAPSHOT = path.join(DIRECTORY, "config.confirmed.json");
@@ -77,7 +82,7 @@ function save(file, value) {
 
 function verifyProgram(programInfo, dataInfo, artifact) {
   assert(
-    artifact.length === 367392 && sha256(artifact) === ARTIFACT_SHA,
+    artifact.length === 350104 && sha256(artifact) === ARTIFACT_SHA,
     "Local v3 artifact differs from the reviewed deployment artifact",
   );
   assert(
@@ -452,7 +457,7 @@ async function main() {
     fs.readFileSync(path.join(REPO, "idl/tangem_gacha_vault.json"), "utf8"),
   );
   assert(
-    idl.address === pubkey(PROGRAM) && idl.instructions.length === 9,
+    idl.address === pubkey(PROGRAM) && idl.instructions.length === 7,
     "Expected pinned Day 1 IDL",
   );
   const artifact = fs.readFileSync(ARTIFACT);

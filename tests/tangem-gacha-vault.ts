@@ -13,6 +13,7 @@ import {
   getAssociatedTokenAddressSync,
   mintTo,
   getAccount,
+  createCloseAccountInstruction,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { readFileSync } from "fs";
@@ -150,7 +151,7 @@ describe("tangem-gacha-vault", () => {
     vault2Usdc = getAssociatedTokenAddressSync(usdcMint, vault2Pda, true);
   });
 
-  it("publishes exactly the Day 1 ABI and preserves the seven user instructions", () => {
+  it("publishes exactly the Day 1 ABI and preserves the five retained user instructions", () => {
     const publishedIdl = JSON.parse(readFileSync("idl/tangem_gacha_vault.json", "utf8"));
     assert.equal(program.programId.toBase58(), publishedIdl.address,
       "Workspace program ID differs from the committed IDL");
@@ -158,7 +159,7 @@ describe("tangem-gacha-vault", () => {
     const names = instructions.map((i: any) => snake(i.name)).sort();
     assert.deepEqual(names, [
       "initialize_config", "update_config", "init_vault", "update_vault",
-      "purchase_pack", "withdraw_token", "withdraw_sol", "close_token_account", "close_vault",
+      "purchase_pack", "withdraw_token", "withdraw_sol",
     ].sort());
     const userAbi: Record<string, { accounts: string[]; args: string[] }> = {
       init_vault: { accounts: ["vault", "owner", "payer", "system_program"], args: ["session_key", "per_spin_cap", "daily_cap"] },
@@ -166,8 +167,6 @@ describe("tangem-gacha-vault", () => {
       purchase_pack: { accounts: ["config", "vault", "session_key", "usdc_mint", "vault_usdc", "gacha_usdc", "fee_usdc", "token_program"], args: ["amount", "fee_amount", "memo"] },
       withdraw_token: { accounts: ["vault", "owner", "source", "mint", "destination", "token_program"], args: ["amount"] },
       withdraw_sol: { accounts: ["vault", "owner", "recipient"], args: ["lamports"] },
-      close_token_account: { accounts: ["vault", "owner", "token", "token_program"], args: [] },
-      close_vault: { accounts: ["vault", "owner"], args: [] },
     };
     for (const [name, expected] of Object.entries(userAbi)) {
       const ix = instructions.find((i: any) => snake(i.name) === name);
@@ -563,8 +562,7 @@ describe("tangem-gacha-vault", () => {
     }
   });
 
-  it("close_vault: closes a clean vault, rent returns to the cold owner", async () => {
-    // Recover the balance and close its ATA before closing the vault itself.
+  it("withdraws all USDC but rejects both historical close instructions and retains rent", async () => {
     const recipient = await createAssociatedTokenAccount(
       connection, admin, usdcMint, coldOwner2.publicKey
     );
@@ -576,16 +574,37 @@ describe("tangem-gacha-vault", () => {
         mint: usdcMint, destination: recipient, tokenProgram: TOKEN_PROGRAM_ID,
       })
       .signers([coldOwner2]).rpc();
-    await program.methods.closeTokenAccount()
-      .accountsPartial({ vault: vault2Pda, owner: coldOwner2.publicKey,
-        token: vault2Usdc, tokenProgram: TOKEN_PROGRAM_ID })
-      .signers([coldOwner2]).rpc();
-    await program.methods
-      .closeVault()
-      .accountsPartial({ vault: vault2Pda, owner: coldOwner2.publicKey })
-      .signers([coldOwner2])
-      .rpc();
-    assert.isNull(await program.account.vault.fetchNullable(vault2Pda));
+    assert.equal((await getAccount(connection, recipient)).amount.toString(), balance.toString());
+    assert.equal((await getAccount(connection, vault2Usdc)).amount, 0n);
+
+    // Submit the actual old wire instructions, independent of the new IDL.
+    // Both used to succeed for this owner and empty ATA.
+    const legacy = JSON.parse(readFileSync("tests/abi/purchase_pack_release.json", "utf8"));
+    const accounts: Record<string, PublicKey> = {
+      vault: vault2Pda, owner: coldOwner2.publicKey, token: vault2Usdc,
+      token_program: TOKEN_PROGRAM_ID,
+    };
+    const before = await connection.getMultipleAccountsInfo([vault2Pda, vault2Usdc]);
+    const ownerBefore = await connection.getBalance(coldOwner2.publicKey);
+    for (const name of ["close_token_account", "close_vault"]) {
+      const oldIx = legacy.instructions.find((ix: any) => ix.name === name);
+      const ix = new anchor.web3.TransactionInstruction({
+        programId: program.programId,
+        data: Buffer.from(oldIx.discriminator),
+        keys: oldIx.accounts.map((a: any) => ({
+          pubkey: accounts[a.name], isSigner: !!a.signer, isWritable: !!a.writable,
+        })),
+      });
+      try {
+        await provider.sendAndConfirm(new anchor.web3.Transaction().add(ix), [coldOwner2]);
+        assert.fail(`${name} must not be dispatched`);
+      } catch (e: any) {
+        assert.include(e.toString(), "custom program error: 0x65", `${name} must return Anchor fallback error 101`);
+      }
+    }
+    const after = await connection.getMultipleAccountsInfo([vault2Pda, vault2Usdc]);
+    assert.deepEqual(after, before, "Rejected closures must preserve account data and rent");
+    assert.equal(await connection.getBalance(coldOwner2.publicKey), ownerBefore);
   });
 
   it("withdraw_token: hot key cannot withdraw", async () => {
@@ -632,35 +651,20 @@ describe("tangem-gacha-vault", () => {
     assert.equal(acc.amount.toString(), usd(100).toString());
   });
 
-  it("close_token_account: cold key reclaims rent from an empty vault ATA", async () => {
-    // A separate throwaway mint stands in for a GC'able empty account.
+  it("the owner cannot bypass the vault by closing its ATA directly through SPL Token", async () => {
     const junkMint = await createMint(connection, admin, admin.publicKey, null, 0);
     const junkAta = await createAssociatedTokenAccount(
-      connection,
-      admin,
-      junkMint,
-      vaultPda,
-      undefined,
-      undefined,
-      undefined,
-      true
+      connection, admin, junkMint, vaultPda, undefined, undefined, undefined, true
     );
-
-    const before = await connection.getBalance(owner.publicKey);
-    await program.methods
-      .closeTokenAccount()
-      .accountsPartial({
-        vault: vaultPda,
-        owner: owner.publicKey,
-        token: junkAta,
-        tokenProgram: TOKEN_PROGRAM_ID,
-      })
-      .signers([owner])
-      .rpc();
-
-    assert.isNull(await connection.getAccountInfo(junkAta));
-    const after = await connection.getBalance(owner.publicKey);
-    assert.isAbove(after, before); // rent came back (minus tx fee paid by provider)
+    const before = await connection.getAccountInfo(junkAta);
+    const ix = createCloseAccountInstruction(junkAta, owner.publicKey, owner.publicKey);
+    try {
+      await provider.sendAndConfirm(new anchor.web3.Transaction().add(ix), [owner]);
+      assert.fail("The owner cannot sign for the vault PDA");
+    } catch (e: any) {
+      assert.include(e.toString(), "custom program error: 0x4", "SPL Token must reject mismatched authority");
+    }
+    assert.deepEqual(await connection.getAccountInfo(junkAta), before);
   });
 
   it("withdraw_sol: cold key sweeps excess lamports, rent floor stays", async () => {
@@ -681,9 +685,11 @@ describe("tangem-gacha-vault", () => {
       .signers([owner])
       .rpc();
 
+    const rentMinimum = await connection.getMinimumBalanceForRentExemption(137);
+    assert.equal(await connection.getBalance(vaultPda), rentMinimum);
     try {
       await program.methods
-        .withdrawSol(new anchor.BN(LAMPORTS_PER_SOL)) // more than remains above rent
+        .withdrawSol(new anchor.BN(1)) // even one lamport of the rent deposit stays locked
         .accountsPartial({
           vault: vaultPda,
           owner: owner.publicKey,
@@ -695,6 +701,34 @@ describe("tangem-gacha-vault", () => {
     } catch (e: any) {
       assert.include(e.toString(), "InsufficientSol");
     }
+  });
+
+  it("withdraw_sol: small amounts need an existing funded recipient", async () => {
+    const emptyRecipient = Keypair.generate().publicKey;
+    const recipientRent = await connection.getMinimumBalanceForRentExemption(0);
+    const amount = Math.floor(recipientRent / 2);
+    assert.isAbove(amount, 0);
+    const before = await connection.getBalance(vaultPda);
+    await provider.sendAndConfirm(new anchor.web3.Transaction().add(
+      SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: vaultPda, lamports: amount })
+    ));
+
+    // Sponsoring the network fee does not fund the recipient's own rent floor.
+    try {
+      await program.methods.withdrawSol(new anchor.BN(amount))
+        .accountsPartial({ vault: vaultPda, owner: owner.publicKey, recipient: emptyRecipient })
+        .signers([owner]).rpc();
+      assert.fail("A new SOL account below its rent minimum must be rejected by the runtime");
+    } catch (e: any) {
+      assert.include(e.toString(), "insufficient funds for rent");
+    }
+    assert.equal(await connection.getBalance(emptyRecipient), 0);
+    assert.equal(await connection.getBalance(vaultPda), before + amount);
+
+    await program.methods.withdrawSol(new anchor.BN(amount))
+      .accountsPartial({ vault: vaultPda, owner: owner.publicKey, recipient: admin.publicKey })
+      .signers([owner]).rpc();
+    assert.equal(await connection.getBalance(vaultPda), before);
   });
 
   it("withdraw_sol: rejects a zero amount and the vault as its own recipient", async () => {

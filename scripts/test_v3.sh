@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 : "${AGAVE_BIN:?Set AGAVE_BIN to the bin directory of a compatible Agave release}"
 : "${ANCHOR_WALLET:?Set ANCHOR_WALLET to a keypair used only as the local test payer}"
 : "${V3_BUILD_LOG:?Set V3_BUILD_LOG to the completed v3 build log}"
-artifact="${VAULT_SBF_PATH:-$PWD/target/deploy-v3/tangem_gacha_vault.so}"
+: "${VAULT_SBF_PATH:?Set VAULT_SBF_PATH to the exact v3 artifact to test}"
+artifact="$VAULT_SBF_PATH"
 python3 scripts/check_build.py --binary "$artifact" --log "$V3_BUILD_LOG" --expect-sbpf 3
 python3 scripts/verify_interface.py
 
