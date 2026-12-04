@@ -6,25 +6,50 @@ the phone pays for packs within owner-set limits; the owner authorizes
 withdrawals and session-key rotation. Prizes and turbo proceeds go directly
 to the owner's wallet.
 
+## Current version and compatibility
+
+This checkout is the **undeployed audit candidate** on `fix/cyfrin-audit`.
+It uses the mainnet program ID, but the live program still requires its
+matching deployed-release IDL. The candidate has **eight instructions,
+seven events and 15 errors**, with Config 174 B and Vault 137 B unchanged.
+The original mainnet release and its completed initialization remain pinned
+in `deployments/mainnet.json`; do not repin that manifest or replay its journal.
+
+The seven deployed instructions retain their arguments, account order and
+flags. `update_vault(session_key, per_spin_cap, daily_cap)` keeps its three
+optional arguments; `initialize_config` and `update_config` require no
+additional treasury accounts. Both 32-byte reserved fields remain unused.
+
+The I-3 treasury checks and I-4 update sequencing were withdrawn to preserve
+that interface. Admins must validate recipient token accounts before setting
+them. A still-valid, previously signed owner update can overwrite a later
+update if submitted after it; the program does not enforce update ordering.
+
+`VaultUpdated` adds an event; the six prior event schemas stay unchanged.
+`recover_nested` adds an instruction with a fixed recovery destination.
+Neither change creates a general closure or arbitrary PDA-signing path.
+Use the candidate IDL for the added instruction/event after the reviewed program upgrade.
+
 ## Release and deployment status
 
-Status checked on **2026-11-06**: the closure-removal changes are in
-[PR #4](https://github.com/tangem-developments/tangem-collector-crypt-contracts/pull/4),
-which is open and requires review. Repository `main` still contains the
-preceding nine-instruction release (`46c28d9`); use the PR's IDL for the
-current devnet deployment. The deployed contract source is `8943058`;
-`28077e5` records the deployment and updates the operational artifact pin.
+The deployment evidence below is from **2026-11-06**, before the audit
+candidate. [PR #4](https://github.com/tangem-developments/tangem-collector-crypt-contracts/pull/4)
+merged into `main` on 2026-11-10; [PR #5](https://github.com/tangem-developments/tangem-collector-crypt-contracts/pull/5)
+merged into its `fix/retain-sponsored-rent` base the same day. The old
+seven-instruction devnet release is available at commit `7c2cf70`, and the
+mainnet release at `8af87fb`. The audit candidate has not been deployed.
+
 The same seven-instruction program is also deployed on **mainnet**, under
 the separate identity
 [`AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk`](https://explorer.solana.com/address/AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk).
 Config initialization is finalized. This is the agreed temporary deployment
 for mainnet integration tests; external audit completion is not recorded.
-Use the [mainnet source and IDL](https://github.com/tangem-developments/tangem-collector-crypt-contracts/tree/deploy/mainnet-day1)
+Use the [mainnet source and IDL](https://github.com/tangem-developments/tangem-collector-crypt-contracts/tree/8af87fbde9fb4b3690a65cf71e911f153e40c39f)
 for that environment and PR #4's IDL for devnet. The IDL's `address` and
 `initialize_config` program account must match the selected environment.
 See [Mainnet deployment](#mainnet-deployment) for its settings and evidence.
 
-This tree contains the **seven-instruction Day 1 program**, upgraded on
+The historical **seven-instruction Day 1 program** was upgraded on
 **devnet on 2026-11-06** at the existing address
 [`FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt`](https://explorer.solana.com/address/FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt?cluster=devnet).
 The [upgrade transaction](https://explorer.solana.com/tx/3mE8cCj1x49KfG68UhkgA86RtqyvBdHQcbcMpBayiCUJUhMEKTgM3aaWC8jL3V7LZrb5yXNkpx9FtUp2uVZB9VKc?cluster=devnet)
@@ -38,7 +63,7 @@ The deployed sBPF v3 executable matches the reviewed 350,104-byte artifact:
 SHA-256 `db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97`.
 ProgramData is `Fqm28fSfaeCj6zPVjGBGdJq5kEiqz56HNnH4Bmq7fhg3`, with
 400,000 bytes allocated for code and a verified 49,896-byte zero-filled tail.
-Upgrade authority remains the devnet test signer
+At the recorded check, upgrade authority was the shared devnet/mainnet signer
 `CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31`; the deployment buffer is
 closed. The Config and all three existing vaults with their canonical ATAs
 retained their exact data and lamport balances across the upgrade checks.
@@ -119,6 +144,7 @@ CC delivery ──────────────────────�
 | `purchase_pack` | session key | Pay pack price and fee atomically |
 | `withdraw_token` | owner | Transfer supported tokens from a vault-owned token account |
 | `withdraw_sol` | owner | Withdraw vault lamports above its rent-exempt balance |
+| `recover_nested` (audit candidate) | owner | Recover same-mint legacy SPL tokens from a nested ATA into the vault ATA |
 
 A transaction also needs a fee payer. It may be a backend sponsor distinct
 from both user keys. `init_vault` has a separate rent payer account, so
@@ -131,7 +157,10 @@ add its idempotent creation to the onboarding transaction.
 
 The product uses a USDC balance, but `withdraw_token` is intentionally a
 generic owner-authorized token operation. It does not read Config or enforce
-its USDC mint. There are no Metaplex Core/pNFT transfer, delegation, buyback or redemption instructions.
+its USDC mint. The candidate resolves Token-2022 transfer-hook accounts from
+`remaining_accounts`; callers must supply the hook program, validation account
+and required extra accounts. A hook that rejects a transfer, frozen tokens,
+or other unsupported extensions remain subject to the mint's restrictions. There are no Metaplex Core/pNFT transfer, delegation, buyback or redemption instructions.
 An unsolicited Core asset or frozen pNFT sent to the vault has **no recovery
 path in this program**. CC must deliver prizes to the owner wallet.
 
@@ -191,7 +220,12 @@ fee_amount * 10_000 <= amount * 1000
 Multiplication uses `u128`. The maximum is equivalent to a floor-rounded
 upper bound, including for small amounts. The exact per-machine rate is an
 off-chain agreement: a custom client may choose any fee inside the corridor.
-Reconcile `PackOpened.fee` against the rate recorded when issuing the memo.
+Reconcile the fee in the successful purchase instruction and its actual inner
+transfers against the rate recorded when issuing the memo. Log events are hints,
+not the authoritative payment record: earlier instructions can exhaust the log
+budget without preventing the purchase. Index the transaction independently of
+its event, alert on missing/truncated logs, and account for each invocation.
+Config monitoring likewise uses successful instructions and state observations.
 
 Both `per_spin_cap` and `daily_cap` include `amount + fee_amount`.
 `0 < per_spin_cap <= daily_cap` is required on vault creation and every cap
@@ -211,7 +245,8 @@ key, not the owner. This build provides no close/recreate path to reset state.
 ## Account layouts
 
 Sizes and offsets include the eight-byte Anchor discriminator. Both layouts
-are fixed-width, with 32 reserved bytes initialized to zero.
+are fixed-width. Both 32-byte `_reserved` fields are initialized to zero and
+remain unused; updates preserve them.
 
 | Config offset | Field | Type |
 |---|---|---|
@@ -242,12 +277,12 @@ owned by legacy SPL Token. No instruction changes the mint or closes Config.
 | 105 | `_reserved` | `[u8; 32]` |
 
 Vault is **137 bytes**. The old variable-length buyback slots are absent.
-Reserved bytes support a deliberately compatible future layout change;
-they do not automatically make an arbitrary upgrade compatible.
+Offsets 105..137 remain reserved. No migration or new management counter
+is required for existing vaults.
 
 ## Compatibility and deployment identities
 
-| Area | Full custody release (`custody-full`) | Day 1 build |
+| Historical transition | Full custody release (`custody-full`) | Deployed Day 1 (2026-11-06) |
 |---|---|---|
 | Program | Existing devnet `29agFEru…`, unchanged | Devnet `FKWs2cd5…`, slot `519103327`; mainnet `AQEdKVxX…`, slot `466146211` |
 | Instructions | 18 | 7 |
@@ -265,7 +300,7 @@ Removed instructions: `approve_buyback`, `revoke_buyback`,
 `clear_buyback_slot`, `buyback_pnft`, `buyback_core`, `withdraw_pnft`,
 `withdraw_core`, `sweep_prize_ata`, `migrate_config`, `close_token_account`,
 `close_vault`. The two closure instructions and their events are removed in
-this change; the other removals were part of the first Day 1 release.
+the 2026-11-06 deployed release; the other removals were part of the first Day 1 release.
 
 **Do not upgrade the old custody program in place with this build.** Its
 accounts and active assets require the archived implementation. A new
@@ -294,10 +329,14 @@ not satisfy this separate recipient balance requirement; the runtime rejects
 an underfunded recipient and rolls back instruction effects. A failed
 transaction that reaches execution can still incur its network fee.
 
-Neither vault state nor vault-owned token accounts can be closed through
-this build. The owner cannot sign directly for the vault PDA to close its
-standard ATA through the Token Program. There is no closure refund to the
-owner or Tangem in this version.
+Neither vault state nor its canonical ATA can be closed through this build.
+The separate `recover_nested` path closes only the mistaken nested ATA,
+returning its tokens to the canonical ATA and its rent to the vault. Returned
+nested rent becomes excess vault SOL; sponsors must not fund arbitrary nested
+ATA creation. Ordinary vault token-account closure remains unavailable. The owner cannot sign directly for the vault PDA to close its
+standard ATA through the Token Program. There is no vault/canonical-ATA
+closure refund to owner or Tangem; nested recovery returns only the nested
+account's rent as described above.
 `withdraw_sol` only transfers SOL above the vault state's rent floor, not
 lamports held in a token account. The floor is the **current** network rent
 minimum, not a recorded original contribution: overfunding or a later
@@ -390,6 +429,7 @@ TypeScript types; copying the generated IDL updates its published address.
 No test constants or archived ABI snapshots need changing for a new identity.
 
 ```bash
+# In a clean build checkout; preserve existing deployed artifacts separately.
 yarn install
 mkdir -p target
 set -o pipefail
@@ -397,7 +437,6 @@ anchor build 2>&1 | tee target/day1-build.log
 python3 scripts/check_build.py --log target/day1-build.log --expect-sbpf 0
 cp target/idl/tangem_gacha_vault.json idl/tangem_gacha_vault.json
 cargo test -p tangem-gacha-vault
-anchor test --skip-build
 yarn tsc --noEmit
 python3 scripts/verify_interface.py
 ```
@@ -412,12 +451,29 @@ the complete build log and ELF metadata, including stack warnings; use
 `verify_interface.py` checks the local IDL, schema, error numbers and retained
 user ABI against `tests/abi/purchase_pack_release.json`, the committed
 interface snapshot from `custody-full` commit `a00e8c8`. It also checks the
-exact Config/Vault layouts and admin ABI against
+exact Config/Vault wire layouts and fixed admin ABI against
 `tests/abi/day1_state_and_admin.json` from deployed Day 1 commit `46c28d9`.
+The candidate additionally pins the `recover_nested` account list and
+`VaultUpdated` event. All seven retained instruction ABIs and all 15 error
+numbers remain unchanged.
 Only the self-address is normalized for a clone using its own local program
-identity. The check needs no Git tag lookup or RPC. It also validates the internal integration guide when
+identity; historical ABI snapshots are not rewritten to hide changes. The check needs no Git tag lookup or RPC. It also validates the internal integration guide when
 that file exists. Binary, generated IDL and committed IDL must correspond to
 the same source.
+
+On **2026-12-04**, after withdrawing I-3/I-4, validation passed: 50 TypeScript
+tests against the exact v3 executable, 35 Rust tests against v0, 43 offline
+operations tests, six mirror tests, five log-reconciliation cases and seven
+checks across an actual local loader upgrade from the historical mainnet binary.
+The upgrade checks use the old IDL for owner/admin updates, purchases and
+withdrawals. Type checking, interface/layout and build checks also passed.
+No audit upgrade or authority transfer was submitted to devnet/mainnet.
+
+The v3 binary is 404,464 B, SHA-256
+`cb442cd7db15de10f447e9673bd3a45787f5fffe8dea5aa22c1805f34dd906c2`.
+It exceeds the historical mainnet code allocation by 4,464 B; check current
+allocation and rent before upgrading. The complete TypeScript suite needs
+the hook fixture and v3 runner below; plain `anchor test` does not load it.
 
 **Closure-removal build from 2026-11-05, rechecked and deployed to devnet on 2026-11-06:**
 
@@ -426,13 +482,14 @@ the same source.
 | sBPF v0, 391,520 B | `ad473dde6de7b1dfedbcc98b8b614a33ff10c9cfc09c02e153371a1c97527f5b` | 33 Rust tests and 25 TypeScript tests passed |
 | sBPF v3, 350,104 B | `db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97` | 25 TypeScript tests passed on Agave 4.4.0, after verifying the loaded executable |
 
-The current IDL SHA-256 is
+The **historical devnet release** IDL SHA-256 is
 `1fc2f325e1ede4fb9aef09bd163b78c3832f7be0b5d79a8d39576bc4c1ec8fbf`.
+It is not the candidate IDL hash.
 The 14 offline devnet-script regressions, TypeScript type-check, build guards
 and interface/layout checks also passed and were rerun in the post-deployment
 review. Rust execution was last checked on 2026-11-05; the 25-test TypeScript
-suites ran on 2026-11-06. The artifacts and contract source have not changed
-since those runs. Regressions submit both historical
+suites ran on 2026-11-06. Those results describe the historical artifacts;
+the audit candidate requires its own build and validation. Regressions submit both historical
 close instructions with valid owner signatures, verify that rent remains,
 reject a direct SPL close by the owner, and exercise independently encoded
 pre-upgrade account data. These checks sent no devnet/mainnet transactions.
@@ -477,83 +534,58 @@ upgrade is included. Three TypeScript transaction sends now explicitly use
 commitment on the newer validator; this fixes the observed blockhash race
 without adding retries.
 
-For a new v3 build, select the modern Agave binaries on PATH. Use the current
-source/program id and matching generated/committed IDL; the historical hashes
-and test results for the nine-instruction release do not verify a new build:
+For a candidate v3 build, use a separate output directory so the historical
+artifacts stay intact. The complete v3 suite also requires the local transfer-hook
+fixture, built from its source and checked against its own log:
 
 ```bash
 export PATH="/path/to/agave/bin:$PATH"
-mkdir -p target/retain-rent/deploy-v3
+mkdir -p target/audit-candidate/deploy-v3 target/audit-candidate/fixtures
 set -o pipefail
-cargo-build-sbf \
-  --manifest-path programs/tangem-gacha-vault/Cargo.toml \
-  --arch v3 --tools-version v1.57 --sbf-out-dir target/retain-rent/deploy-v3 \
-  -- --locked 2>&1 | tee target/retain-rent/build-v3.log
+cargo-build-sbf --manifest-path programs/tangem-gacha-vault/Cargo.toml \
+  --arch v3 --tools-version v1.57 --sbf-out-dir target/audit-candidate/deploy-v3 \
+  -- --locked 2>&1 | tee target/audit-candidate/build-v3.log
+cargo-build-sbf --manifest-path tests/fixtures/audit-transfer-hook/Cargo.toml \
+  --arch v3 --tools-version v1.57 --sbf-out-dir target/audit-candidate/fixtures \
+  -- --locked 2>&1 | tee target/audit-candidate/hook-build.log
 
 AGAVE_BIN=/path/to/agave/bin \
-ANCHOR_WALLET=/path/to/local-test-keypair.json \
-V3_BUILD_LOG="$PWD/target/retain-rent/build-v3.log" \
-VAULT_SBF_PATH="$PWD/target/retain-rent/deploy-v3/tangem_gacha_vault.so" \
+ANCHOR_WALLET=/path/to/local-only-test-keypair.json \
+V3_BUILD_LOG="$PWD/target/audit-candidate/build-v3.log" \
+VAULT_SBF_PATH="$PWD/target/audit-candidate/deploy-v3/tangem_gacha_vault.so" \
+AUDIT_HOOK_BUILD_LOG="$PWD/target/audit-candidate/hook-build.log" \
+AUDIT_HOOK_SBF_PATH="$PWD/target/audit-candidate/fixtures/audit_transfer_hook.so" \
 bash scripts/test_v3.sh
 ```
 
-The separate output directory preserves the historical nine-instruction artifact.
-For a fully cached environment, add `--offline` before the `-- --locked`
-separator. `test_v3.sh` verifies ELF metadata and IDL, starts an isolated
-local validator on RPC/faucet ports 18999/19900 with dynamic ports
-20000–20100, checks the loaded program bytes, runs the TypeScript suite and
-cleans up the validator. `VAULT_SBF_PATH` is required so the runner cannot
-silently select a historical artifact; the command above selects the
-current candidate explicitly.
-Use a local-test payer keypair; the script sends no devnet or
-mainnet transactions. These local runs do not establish CC live e2e or
-external audit completion.
+Generate the matching candidate IDL with the pinned Anchor toolchain before
+running the tests. For a cached build, add `--offline` before `-- --locked`.
+The runner checks both exact loaded executables on a local validator; required
+artifact/log variables cannot silently select an old build. Use a disposable
+local-test payer. It does not send devnet/mainnet transactions. Individual
+isolated-build results must not be presented as validation of a later
+combined binary.
 
-The deployment-specific scripts are
-[`initialize_config.js`](scripts/devnet/initialize_config.js) and
-[`day1_smoke.js`](scripts/devnet/day1_smoke.js). They pin the new devnet
-program, test mint, treasury accounts and test signer; they cannot be reused
-for another cluster or a locally generated program identity unchanged. The
-initializer's artifact checks pin the verified seven-instruction deployment
-at `target/retain-rent/deploy-v3/tangem_gacha_vault.so`. `--check` confirmed
-the existing Config without sending a transaction after this upgrade. Future
-upgrades require recording and verifying the new artifact and updating those
-pins. The smoke uses only retained instructions, so it can
-run against either release; a successful smoke alone does not prove that
-closure has been disabled. Verify the deployed binary separately.
-
-The commands below describe the script interface, not a repeatable live test
-sequence. The recorded smoke journal in this checkout is already terminal;
-do not rerun setup/spin or delete it to start another payment. A fresh live
-e2e run needs separately prepared identities, funding and a durable journal.
+The [historical devnet initializer](scripts/devnet/initialize_config.js) is now
+**check-only**, with the original deployed artifact and archived devnet IDL.
+The [historical smoke](scripts/devnet/day1_smoke.js) exposes only **`--status`**.
+Both operate without loading a signer; smoke status does not rewrite its journal.
+Their write phases were retired because the historical sponsor also controlled
+mainnet. No new deployment or onboarding is attempted by these commands:
 
 ```bash
+DEVNET_IDL_PATH=/path/to/archived-devnet-release-idl.json \
 node scripts/devnet/initialize_config.js --check
-node scripts/devnet/initialize_config.js --execute
-node scripts/devnet/day1_smoke.js --setup
-node scripts/devnet/day1_smoke.js --simulate
 node scripts/devnet/day1_smoke.js --status
+node --test scripts/audit/*.test.js scripts/devnet/day1_smoke.test.js
 ```
 
-The initializer verifies the deployed artifact and exact Config settings;
-an already matching Config is accepted without sending another transaction.
-It never updates or migrates the old program's Config. Smoke setup creates
-one vault with distinct owner/session/sponsor keys and funds it with 55
-dev-USDC. `--simulate` checks a 50 dev-USDC purchase plus a 0.5 dev-USDC fee
-without broadcasting that purchase. For a live CC run, supply `CC_API_KEY`
-securely through the environment and run `--spin` before `--cleanup`.
-`--cleanup` withdraws the remaining dev-USDC to the sponsor and keeps the
-vault/ATA and their rent intact. Cleanup ends this journaled run; it does not
-make the vault eligible for a new setup or purchase. If no dev-USDC remains,
-cleanup records completion without submitting a transaction. Completed historical
-journals that closed accounts remain terminal and must not be replayed.
-The initializer and smoke write durable transaction journals under
-`target/verification`; an unresolved signature blocks a replacement payment.
-Never delete a journal to retry a transaction.
-
-`scripts/devnet/common.js` and `vault_spin.js` remain historical integration
-helpers; `vault_spin.js` uses one key for owner/session and is not the
-distinct-role sponsorship smoke.
+Preserve `target/verification` journals and old artifacts; do not delete them to
+start another payment. A fresh live test needs a separately reviewed run,
+separate devnet credentials and budget. Generic devnet helpers require explicit
+`DEVNET_WALLET`, `DEVNET_WALLET_PUBKEY` and a matching `DEVNET_IDL_PATH`; they
+reject the retired shared key. `vault_spin.js` uses one key for owner/session
+and is not a distinct-role sponsorship smoke.
 
 ## Mainnet deployment
 
@@ -593,7 +625,7 @@ The deployed **350,104-byte sBPF v3** artifact has SHA-256
 `559d8685db96352f7aa6e9e09afd66bc3e10cfbec7c5e8435aa18060f7098955`.
 Its exact bytes and the 49,896-byte zero tail within the 400,000-byte code
 allocation were checked on chain; the deployment buffer is closed.
-The [mainnet IDL](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/deploy/mainnet-day1/idl/tangem_gacha_vault.json)
+The [mainnet IDL](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/8af87fbde9fb4b3690a65cf71e911f153e40c39f/idl/tangem_gacha_vault.json)
 has SHA-256 `3726cd9a1cc44d4f62252d74ffb34597e40d7ecee4e4e30c732cfc5b75f029e0`.
 Do not use the devnet IDL's embedded addresses for mainnet.
 
@@ -604,11 +636,13 @@ TypeScript compilation and interface/layout checks also passed. The earlier
 mainnet artifact. No live mainnet pack purchase, card/mobile or central
 Gasless e2e was performed during deployment.
 
-The [mainnet manifest](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/deploy/mainnet-day1/deployments/mainnet.json)
+The [mainnet manifest](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/8af87fbde9fb4b3690a65cf71e911f153e40c39f/deployments/mainnet.json)
 pins the genesis hash, source, executable, IDL and agreed Config values.
-The [initializer](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/deploy/mainnet-day1/scripts/mainnet/initialize_config.js)
-defaults to read-only checks. Run from the mainnet checkout with the pinned
-artifact present:
+The [initializer](https://github.com/tangem-developments/tangem-collector-crypt-contracts/blob/8af87fbde9fb4b3690a65cf71e911f153e40c39f/scripts/mainnet/initialize_config.js)
+defaults to read-only checks. Run only from the **archived `8af87fb` release
+checkout**, with that release's artifact and IDL present. The audit candidate's
+IDL intentionally fails the historical hash pin. These commands do not update
+or reinitialize the deployed Config:
 
 ```bash
 node scripts/mainnet/initialize_config.js --manifest deployments/mainnet.json --check
@@ -632,9 +666,9 @@ build/runtime-test logs, isolated source checkout and its
 `target/mainnet-initialization/config.finalized.json`. Public release
 metadata is recorded alongside the manifest on the mainnet branch.
 
-The program remains upgradeable. As agreed for this temporary deployment,
-admin and upgrade authority use the existing deployer key; **Squads 2/2 is
-not configured yet**. Before the production rollout, complete the external
+The program was deployed upgradeable with the shared signer as temporary
+admin and upgrade authority. This remediation branch has not transferred either
+role; **Squads 2/2 setup and verification remain pending**, as tracked in I-1. Before the production rollout, complete the external
 audit and fixes, settle the final fee policy, and configure and verify the
 planned governance. Config admin transfer and program upgrade-authority
 transfer are separate operations.
