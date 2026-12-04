@@ -13,6 +13,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--log", type=Path, required=True, help="Complete successful anchor build log")
 parser.add_argument("--binary", type=Path, default=ROOT / "target/deploy/tangem_gacha_vault.so")
 parser.add_argument("--expect-sbpf", type=int, choices=(0, 1, 2, 3), required=True)
+parser.add_argument("--fixture", choices=("audit-transfer-hook",),
+                    help="Check the local test fixture's inputs instead of production program inputs")
 args = parser.parse_args()
 
 try:
@@ -30,10 +32,15 @@ try:
     flags = struct.unpack_from("<I", binary, 48)[0]
     if flags != args.expect_sbpf:
         raise ValueError(f"sBPF ELF flags {flags}, expected {args.expect_sbpf}")
-    inputs = [ROOT / name for name in (
-        "programs/tangem-gacha-vault/src/lib.rs",
-        "programs/tangem-gacha-vault/Cargo.toml", "Cargo.toml", "Cargo.lock",
-    )]
+    if args.fixture:
+        fixture_root = ROOT / "tests/fixtures" / args.fixture
+        inputs = [fixture_root / "Cargo.toml", fixture_root / "Cargo.lock"]
+        inputs.extend((fixture_root / "src").rglob("*.rs"))
+    else:
+        inputs = [ROOT / name for name in (
+            "programs/tangem-gacha-vault/src/lib.rs",
+            "programs/tangem-gacha-vault/Cargo.toml", "Cargo.toml", "Cargo.lock",
+        )]
     if any(p.stat().st_mtime_ns > args.binary.stat().st_mtime_ns for p in inputs):
         raise ValueError("Binary predates a build input; rebuild before testing or deploying")
     # cargo-build-sbf copies the final ELF after Cargo prints "Finished";

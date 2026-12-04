@@ -8,8 +8,12 @@ cd "$(dirname "$0")/.."
 : "${ANCHOR_WALLET:?Set ANCHOR_WALLET to a keypair used only as the local test payer}"
 : "${V3_BUILD_LOG:?Set V3_BUILD_LOG to the completed v3 build log}"
 : "${VAULT_SBF_PATH:?Set VAULT_SBF_PATH to the exact v3 artifact to test}"
+: "${AUDIT_HOOK_SBF_PATH:?Set AUDIT_HOOK_SBF_PATH to the source-built L-1 fixture}"
+: "${AUDIT_HOOK_BUILD_LOG:?Set AUDIT_HOOK_BUILD_LOG to the fixture build log}"
 artifact="$VAULT_SBF_PATH"
+hook_id="3mg7sM6RFEBHiiFotFNfvteH1WdFcc9cujKuPaqZdfDz"
 python3 scripts/check_build.py --binary "$artifact" --log "$V3_BUILD_LOG" --expect-sbpf 3
+python3 scripts/check_build.py --binary "$AUDIT_HOOK_SBF_PATH" --log "$AUDIT_HOOK_BUILD_LOG" --expect-sbpf 3 --fixture audit-transfer-hook
 python3 scripts/verify_interface.py
 
 program_id="$(node -p 'require("./idl/tangem_gacha_vault.json").address')"
@@ -36,6 +40,7 @@ export ANCHOR_PROVIDER_URL="http://127.0.0.1:18999"
   --gossip-port 20001 --dynamic-port-range 20000-20100 \
   --mint "$authority" \
   --upgradeable-program "$program_id" "$artifact" "$authority" \
+  --bpf-program "$hook_id" "$AUDIT_HOOK_SBF_PATH" \
   > "$run_dir/validator.log" 2>&1 &
 validator_pid=$!
 
@@ -62,14 +67,17 @@ fi
 
 "$AGAVE_BIN/solana" --url "$ANCHOR_PROVIDER_URL" --commitment confirmed \
   program dump "$program_id" "$run_dir/deployed.so"
-python3 - "$artifact" "$run_dir/deployed.so" <<'PY'
+"$AGAVE_BIN/solana" --url "$ANCHOR_PROVIDER_URL" --commitment confirmed \
+  program dump "$hook_id" "$run_dir/hook.so"
+python3 - "$artifact" "$run_dir/deployed.so" "$AUDIT_HOOK_SBF_PATH" "$run_dir/hook.so" <<'PY'
 import hashlib
 from pathlib import Path
 import sys
-expected, actual = (Path(p).read_bytes() for p in sys.argv[1:])
-if actual[:len(expected)] != expected or any(actual[len(expected):]):
-    raise SystemExit("Local validator executable does not match the selected artifact")
-print(f"Local executable verified: sha256 {hashlib.sha256(expected).hexdigest()}")
+for expected_path, actual_path in zip(sys.argv[1::2], sys.argv[2::2]):
+    expected, actual = Path(expected_path).read_bytes(), Path(actual_path).read_bytes()
+    if actual[:len(expected)] != expected or any(actual[len(expected):]):
+        raise SystemExit(f"Local validator executable mismatch: {expected_path}")
+    print(f"Local executable verified: sha256 {hashlib.sha256(expected).hexdigest()}")
 PY
 
 yarn run ts-mocha -p ./tsconfig.json -t 1000000 'tests/**/*.ts'

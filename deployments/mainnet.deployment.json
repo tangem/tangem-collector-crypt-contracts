@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "network": "mainnet-beta",
+  "status": "finalized_and_verified",
+  "date": "2026-11-06",
+  "purpose": "Controlled mainnet integration testing before external audit and final production governance",
+  "manifest": "mainnet.json",
+  "source_commit": "9c6225d28f77e78e39e717cebe8d38d722d50067",
+  "program_id": "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk",
+  "program_data": "F2fgUBDYjnwfi54mG5Ew3TX4UFSr5CKQ37JwthQfWoJ5",
+  "config": "6KYqD3JnqeqGVQfF2f5FrxKKNuKvsb1LS2TFrd25o6C7",
+  "artifact": {
+    "sha256": "559d8685db96352f7aa6e9e09afd66bc3e10cfbec7c5e8435aa18060f7098955",
+    "bytes": 350104,
+    "allocated_code_bytes": 400000
+  },
+  "idl_sha256": "3726cd9a1cc44d4f62252d74ffb34597e40d7ecee4e4e30c732cfc5b75f029e0",
+  "deployment": {
+    "signature": "4XNTYNbku3DzwASTUxMV7o4GJoQLEsJskNanMJPt2GD8sX71fUq9azmD7YVaRoadqAzPpUfkY5JHdYJTkMJGWeZ1",
+    "finalized_slot": 466146211,
+    "buffer_closed": true,
+    "zero_tail_bytes": 49896
+  },
+  "initialization": {
+    "signature": "5o41k5eztUGokXjd4e5nNwxQ8eSqQvyiBvknonXsyZqAhSoZGNLkanCMSBg1XBNVKaP29YthqqLY4XkkSTyjkaJw",
+    "finalized_slot": 466146657,
+    "creates_fee_ata": true,
+    "creates_config": true,
+    "network_fee_lamports": 5000,
+    "total_debit_lamports": 3027600
+  },
+  "temporary_admin": "CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31",
+  "temporary_upgrade_authority": "CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31",
+  "usdc_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "gacha_owner": "GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3",
+  "gacha_usdc_account": "D9CEogjHA6CpS12F8St9zpSco7pQKJB5uR1RqDsuzQZk",
+  "fee_owner": "DxwnCKZohmE4A4GxkEWhg9mmr4wZcS4ex1hpkx6XW6t8",
+  "fee_usdc_account": "F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB",
+  "min_fee_bps": 100,
+  "max_fee_bps": 500,
+  "paused": false,
+  "funding": {
+    "payer": "CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31",
+    "before_lamports": 2084406992,
+    "after_lamports": 45822433,
+    "total_net_debit_lamports": 2038584559,
+    "rent_in_created_accounts_lamports": 2036734560,
+    "net_debit_beyond_rent_lamports": 1849999,
+    "note": "Net wallet balance change. Upload transaction fees were not individually summed."
+  },
+  "validation": {
+    "local_agave": "4.4.0",
+    "typescript_tests_exact_mainnet_v3_artifact": 25,
+    "initializer_offline_tests": 13,
+    "interface_layout_checks": "passed",
+    "typescript_compile": "passed",
+    "finalized_executable_and_config_readback": "passed",
+    "independent_read_slot": 466148250,
+    "mainnet_live_cc_card_mobile_gasless_e2e": false,
+    "external_audit_complete": false,
+    "squads_governance_configured": false
+  }
+}

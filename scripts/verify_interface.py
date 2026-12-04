@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {
     "initialize_config", "update_config", "init_vault", "update_vault",
-    "purchase_pack", "withdraw_token", "withdraw_sol",
+    "purchase_pack", "withdraw_token", "withdraw_sol", "recover_nested",
 }
 REMOVED_INSTRUCTIONS = {"close_vault", "close_token_account"}
 REMOVED_EVENTS = {"VaultClosed", "TokenAccountClosed"}
@@ -35,8 +35,8 @@ def main():
     deployed = json.loads((ROOT / "tests/abi/day1_state_and_admin.json").read_text())
     assert idl == generated, "Committed IDL differs from the generated IDL"
     instructions = {ix["name"]: ix for ix in idl["instructions"]}
-    assert set(instructions) == EXPECTED, "Expected exactly the seven Day 1 instructions"
-    assert {ix["name"] for ix in baseline["instructions"]} - REMOVED_INSTRUCTIONS == EXPECTED - {"initialize_config", "update_config"}
+    assert set(instructions) == EXPECTED, "Expected seven retained instructions plus recover_nested"
+    assert {ix["name"] for ix in baseline["instructions"]} - REMOVED_INSTRUCTIONS == EXPECTED - {"initialize_config", "update_config", "recover_nested"}
     for ix in baseline["instructions"]:
         if ix["name"] in REMOVED_INSTRUCTIONS:
             continue
@@ -49,12 +49,27 @@ def main():
             if account.get("address") == deployed["program_id"]:
                 account["address"] = idl["address"]
         assert strip_docs(instructions[ix["name"]]) == expected, f"Admin ABI changed: {ix['name']}"
+    recovery = instructions["recover_nested"]
+    assert recovery["args"] == [], "Recovery must not accept an arbitrary destination or CPI"
+    assert [(a["name"], bool(a.get("writable")), bool(a.get("signer"))) for a in recovery["accounts"]] == [
+        ("vault", True, False), ("owner", False, True), ("mint", False, False),
+        ("vault_token", True, False), ("nested_token", True, False),
+        ("token_program", False, False), ("associated_token_program", False, False),
+    ], "Recovery account/signature ABI changed"
+    assert recovery["accounts"][-2]["address"] == "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+    assert recovery["accounts"][-1]["address"] == "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
     assert strip_docs(idl["accounts"]) == deployed["accounts"], "Account discriminators changed"
     types = {t["name"]: t for t in idl["types"]}
     for deployed_type in deployed["types"]:
         assert strip_docs(types[deployed_type["name"]]) == deployed_type, f"Deployed layout changed: {deployed_type['name']}"
     events = {event["name"]: event for event in idl["events"]}
-    assert set(events) == ({event["name"] for event in baseline["events"]} - REMOVED_EVENTS) | {"ConfigUpdated"}, "Expected six Day 1 events"
+    assert set(events) == ({event["name"] for event in baseline["events"]} - REMOVED_EVENTS) | {"ConfigUpdated", "VaultUpdated"}, "Expected six retained events plus VaultUpdated"
+    assert strip_docs(types["VaultUpdated"])["type"] == {"kind": "struct", "fields": [
+        {"name": "vault", "type": "pubkey"},
+        {"name": "session_key", "type": "pubkey"},
+        {"name": "per_spin_cap", "type": "u64"},
+        {"name": "daily_cap", "type": "u64"},
+    ]}, "VaultUpdated event ABI changed"
     assert not REMOVED_EVENTS.intersection(types), "Removed close events remain in IDL types"
     for event in baseline["events"] + deployed["events"]:
         if event["name"] in REMOVED_EVENTS:
@@ -64,7 +79,7 @@ def main():
         if event_type["name"] in REMOVED_EVENTS:
             continue
         assert strip_docs(types[event_type["name"]]) == event_type, f"Event ABI changed: {event_type['name']}"
-    assert idl["errors"] == baseline["errors"], "Retained error names/numbers/messages changed"
+    assert idl["errors"] == baseline["errors"], "Retained error codes changed"
     for key, namespace in (("instructions", "global"), ("accounts", "account"), ("events", "event")):
         for item in idl[key]:
             assert item["discriminator"] == discriminator(namespace, item["name"]), item["name"]
@@ -110,7 +125,7 @@ def main():
         assert doc_events == {name: [f["name"] for f in types[name]["type"]["fields"]]
                               for name in events}, "Guide event fields"
         assert idl["address"] in doc, "Guide program ID mismatch"
-    print("Interface checks passed: 7 instructions, 5 preserved user ABIs, 2 preserved admin ABIs, 6 events, 15 stable errors, unchanged Config 174 B and Vault 137 B layouts")
+    print("Interface checks passed: 8 instructions, 5 preserved user ABIs, 2 preserved admin ABIs, 7 events, 15 retained errors, unchanged Config 174 B and Vault 137 B layouts")
 
 
 if __name__ == "__main__":

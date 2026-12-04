@@ -1,17 +1,15 @@
-// Initialize only the pinned Day 1 DEVNET deployment. Never updates a Config.
+// Read-only verification of the historical Day 1 DEVNET deployment.
 // Pins the reviewed seven-instruction upgrade artifact; --check succeeds only
 // once the deployed bytes match. Any different build is intentionally rejected.
 // node scripts/devnet/initialize_config.js --check   (no network writes)
-// node scripts/devnet/initialize_config.js --execute
-// Signed bytes are durably journaled before submission. An interrupted run
-// reuses those bytes; an expired, unresolved transaction requires investigation.
+// Initialization was completed; execution is retired because its signer also controlled mainnet.
+// Keep the historical signed transaction journal intact.
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const anchor = require("@coral-xyz/anchor");
 const {
   Connection,
-  Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
@@ -23,6 +21,7 @@ const {
   unpackMint,
 } = require("@solana/spl-token");
 
+const { loadDevnetIdl } = require("../audit/devnet_signer");
 const REPO = path.resolve(__dirname, "../..");
 const RPC = "https://api.devnet.solana.com";
 const GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -50,10 +49,7 @@ const ARTIFACT = path.join(
 const ARTIFACT_SHA =
   "db531d08f160eb35f2a609334af1719dc8733a65cf5436e31f6c3a09b3c5da97";
 const DIRECTORY = path.join(REPO, "target/verification/day1-config");
-const JOURNAL = path.join(DIRECTORY, "initialize-config.transaction.json");
-const SNAPSHOT = path.join(DIRECTORY, "config.confirmed.json");
 const PREFLIGHT = path.join(DIRECTORY, "config.preflight.json");
-const LOCK = path.join(DIRECTORY, "initialize-config.lock");
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
@@ -307,204 +303,27 @@ function verifyJournal(journal, instruction) {
   return raw;
 }
 
-async function execute(connection, program, payer, artifact, preflight) {
-  if (preflight.config) {
-    save(SNAPSHOT, { ...preflight, status: "existing_config_verified" });
-    return { status: "existing_config_verified", snapshot: SNAPSHOT };
-  }
-  const instruction = await initializeInstruction(program);
-  let journal;
-  if (fs.existsSync(JOURNAL)) {
-    journal = JSON.parse(fs.readFileSync(JOURNAL, "utf8"));
-    verifyJournal(journal, instruction);
-    const {
-      value: [status],
-    } = await connection.getSignatureStatuses([journal.signature], {
-      searchTransactionHistory: true,
-    });
-    assert(
-      !status || !status.err,
-      `Prior initialization failed on chain: ${JSON.stringify(status && status.err)}. Inspect ${JOURNAL}`,
-    );
-    if (
-      status &&
-      ["confirmed", "finalized"].includes(status.confirmationStatus)
-    ) {
-      const snapshot = await inspect(
-        connection,
-        program,
-        artifact,
-        status.slot,
-      );
-      assert(
-        snapshot.config,
-        "Confirmed initialization has no Config; investigate before retrying",
-      );
-      save(SNAPSHOT, {
-        ...snapshot,
-        signature: journal.signature,
-        status: "confirmed",
-      });
-      save(JOURNAL, {
-        ...journal,
-        state: "confirmed",
-        confirmed_slot: status.slot,
-      });
-      return {
-        status: "confirmed",
-        signature: journal.signature,
-        snapshot: SNAPSHOT,
-      };
-    }
-    const height = await connection.getBlockHeight("confirmed");
-    assert(
-      height <= journal.last_valid_block_height,
-      `Prior initialization expired without a resolved outcome. Inspect signature ${journal.signature}; do not delete the journal or build a new transaction blindly`,
-    );
-  } else {
-    const lifetime = await connection.getLatestBlockhash("confirmed");
-    const transaction = new Transaction({
-      feePayer: ADMIN,
-      recentBlockhash: lifetime.blockhash,
-    }).add(instruction);
-    const { value: fee } = await connection.getFeeForMessage(
-      transaction.compileMessage(),
-      "confirmed",
-    );
-    const rent = await connection.getMinimumBalanceForRentExemption(
-      174,
-      "confirmed",
-    );
-    assert(
-      fee !== null && preflight.admin.lamports >= rent + fee,
-      "Admin lacks SOL for Config rent and transaction fee",
-    );
-    transaction.sign(payer);
-    journal = {
-      version: 1,
-      state: "signed_before_send",
-      created_at: new Date().toISOString(),
-      rpc: RPC,
-      program: pubkey(PROGRAM),
-      config: pubkey(CONFIG),
-      artifact_sha256: ARTIFACT_SHA,
-      blockhash: lifetime.blockhash,
-      last_valid_block_height: lifetime.lastValidBlockHeight,
-      signature: anchor.utils.bytes.bs58.encode(transaction.signature),
-      transaction_base64: transaction.serialize().toString("base64"),
-    };
-    save(JOURNAL, journal);
-  }
-  const raw = verifyJournal(journal, instruction);
-  // Any send/confirmation error leaves the durable signed journal in place.
-  // Retrying this command can only rebroadcast the same initialization bytes.
-  const signature = await connection.sendRawTransaction(raw, {
-    skipPreflight: false,
-    preflightCommitment: "confirmed",
-    maxRetries: 3,
-  });
-  assert(
-    signature === journal.signature,
-    "RPC returned an unexpected transaction signature",
-  );
-  save(JOURNAL, {
-    ...journal,
-    state: "submitted",
-    submitted_at: new Date().toISOString(),
-  });
-  const confirmation = await connection.confirmTransaction(
-    {
-      signature,
-      blockhash: journal.blockhash,
-      lastValidBlockHeight: journal.last_valid_block_height,
-    },
-    "confirmed",
-  );
-  assert(
-    !confirmation.value.err,
-    `Initialization failed: ${JSON.stringify(confirmation.value.err)}`,
-  );
-  const snapshot = await inspect(
-    connection,
-    program,
-    artifact,
-    confirmation.context.slot,
-  );
-  assert(snapshot.config, "Initialization confirmed but Config is absent");
-  save(SNAPSHOT, { ...snapshot, signature, status: "confirmed" });
-  save(JOURNAL, {
-    ...journal,
-    state: "confirmed",
-    confirmed_slot: confirmation.context.slot,
-  });
-  return {
-    status: "confirmed",
-    signature,
-    snapshot: SNAPSHOT,
-    journal: JOURNAL,
-  };
-}
-
 async function main() {
   const args = process.argv.slice(2);
-  assert(
-    args.length <= 1 &&
-      (!args.length || ["--check", "--execute"].includes(args[0])),
-    "Usage: node scripts/devnet/initialize_config.js [--check|--execute]",
-  );
-  const shouldExecute = args[0] === "--execute";
-  const idl = JSON.parse(
-    fs.readFileSync(path.join(REPO, "idl/tangem_gacha_vault.json"), "utf8"),
-  );
-  assert(
-    idl.address === pubkey(PROGRAM) && idl.instructions.length === 7,
-    "Expected pinned Day 1 IDL",
-  );
+  assert(args.length <= 1 && (!args.length || args[0] === "--check"),
+    "Historical initializer is read-only: use --check. Execution is retired after I-1; no key will be loaded.");
+  const idl = loadDevnetIdl(REPO);
+  const idlFile = process.env.DEVNET_IDL_PATH || path.join(REPO, "idl/tangem_gacha_vault.json");
+  assert(sha256(fs.readFileSync(idlFile)) ===
+    "1fc2f325e1ede4fb9aef09bd163b78c3832f7be0b5d79a8d39576bc4c1ec8fbf",
+    "Historical check requires the archived devnet release IDL, not an audit candidate");
   const artifact = fs.readFileSync(ARTIFACT);
-  const payer = Keypair.fromSecretKey(
-    Uint8Array.from(
-      JSON.parse(
-        fs.readFileSync(path.join(REPO, "keys/devnet-player.json"), "utf8"),
-      ),
-    ),
-  );
-  assert(
-    payer.publicKey.equals(ADMIN),
-    "Payer key is not the expected devnet admin",
-  );
   const connection = new Connection(RPC, "confirmed");
-  const provider = new anchor.AnchorProvider(
-    connection,
-    new anchor.Wallet(payer),
-    { commitment: "confirmed", preflightCommitment: "confirmed" },
-  );
-  const program = new anchor.Program(idl, provider);
-  let lock;
-  try {
-    if (shouldExecute) {
-      fs.mkdirSync(DIRECTORY, { recursive: true });
-      lock = fs.openSync(LOCK, "wx", 0o600);
-      fs.writeFileSync(lock, `${process.pid}\n`);
-    }
-    const preflight = await inspect(connection, program, artifact);
-    save(PREFLIGHT, preflight);
-    const result = shouldExecute
-      ? await execute(connection, program, payer, artifact, preflight)
-      : {
-          status: preflight.config
-            ? "existing_config_verified"
-            : "ready_to_initialize",
-          network_writes: false,
-          preflight: PREFLIGHT,
-          config: pubkey(CONFIG),
-        };
-    console.log(JSON.stringify(result, null, 2));
-  } finally {
-    if (lock !== undefined) {
-      fs.closeSync(lock);
-      fs.unlinkSync(LOCK);
-    }
-  }
+  const program = new anchor.Program(idl, { connection, publicKey: ADMIN });
+  const preflight = await inspect(connection, program, artifact);
+  save(PREFLIGHT, preflight);
+  console.log(JSON.stringify({
+    status: preflight.config ? "existing_config_verified" : "config_missing",
+    network_writes: false,
+    preflight: PREFLIGHT,
+    config: pubkey(CONFIG),
+    execution_retired: true,
+  }, null, 2));
 }
 
 module.exports = {

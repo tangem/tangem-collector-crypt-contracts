@@ -1,5 +1,5 @@
 {
-  "address": "FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt",
+  "address": "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk",
   "metadata": {
     "name": "tangem_gacha_vault",
     "version": "0.1.0",
@@ -13,8 +13,10 @@
     "rotation. The phone's session key can only purchase packs, spending the",
     "vault's canonical USDC ATA within fee-inclusive per-purchase and UTC-day caps.",
     "A separate sponsor may pay transaction fees and vault/ATA creation rent.",
-    "Vault state and its token accounts cannot be closed through this program;",
-    "their rent deposits remain locked, including deposits paid by a sponsor.",
+    "Vault state and its canonical ATA cannot be closed through this program.",
+    "Vault SOL withdrawals preserve the current rent-exempt minimum, not the",
+    "sponsor's original deposit; a lower network minimum makes excess SOL",
+    "withdrawable. Nested-ATA recovery closes only the mistaken nested account.",
     "",
     "Prizes and turbo-sale proceeds go directly to the owner's wallet via CC's",
     "altPlayerAddress / altFundsRecipient parameters. This program handles the",
@@ -30,11 +32,13 @@
     "daily cap is a theft budget, not merely a limit on wasted spins.",
     "- The caller supplies fee_amount inside an admin-set corridor. Only its floor",
     "is compulsory against that signer; a machine's exact rate is enforced and",
-    "reconciled by the backend using PackOpened.fee.",
+    "reconciled by the backend using successful purchase instructions and their",
+    "actual inner transfers. PackOpened is a hint, not an authoritative record.",
     "- The admin can replace either treasury address in one update and thereby",
     "redirect future principal or fees from every vault. A multisig admin and",
-    "monitoring ConfigUpdated are operational requirements. The hard fee cap",
-    "does not protect against changing a principal treasury address.",
+    "monitoring successful admin instructions and Config state are operational",
+    "requirements. Logs, including ConfigUpdated, can be truncated. The hard fee",
+    "cap does not protect against changing a principal treasury address.",
     "- The program's upgrade authority can replace these rules. Owner withdrawals",
     "and vault management do not read Config and remain available while paused.",
     "",
@@ -171,7 +175,7 @@
             "Gate initialization to the program's upgrade authority so the config",
             "admin cannot be front-run between deploy and init."
           ],
-          "address": "FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt"
+          "address": "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk"
         },
         {
           "name": "program_data"
@@ -221,7 +225,8 @@
         "key is the user's, so a hand-built transaction can pay `min_fee_bps`",
         "instead of the machine's rate; the ceiling protects the user from the",
         "backend, the floor protects Tangem from the user, and the backend-chosen",
-        "rate in between is reconciled off-chain via `PackOpened.fee`.",
+        "rate in between is reconciled off-chain against the successful instruction",
+        "and actual inner transfers, independently of whether logs contain an event.",
         "",
         "CLIENT CONTRACT: the transaction MUST carry a TOP-LEVEL spl-memo",
         "instruction with the same string — that memo plus the treasury",
@@ -229,8 +234,9 @@
         "No gacha-wallet co-signature and no payer registration are needed;",
         "submit via any RPC (CC's /api/submitTransaction rejects foreign",
         "signatures). The",
-        "`memo` arg here is validated and recorded in the PackOpened event for",
-        "reconciliation; the program does NOT emit its own memo instruction —",
+        "`memo` arg here is validated and recorded in the PackOpened event, which",
+        "can be absent due to log truncation. Reconciliation must also inspect the",
+        "successful instruction. The program does NOT emit its own memo instruction —",
         "CC's indexer only reads the top-level one."
       ],
       "discriminator": [
@@ -399,6 +405,191 @@
           "type": "string"
         }
       ]
+    },
+    {
+      "name": "recover_nested",
+      "docs": [
+        "Recover a same-mint legacy SPL deposit mistakenly sent to the ATA of",
+        "the vault's canonical ATA. The owner authorizes only this fixed ATA",
+        "program operation: tokens return to the canonical vault ATA and rent",
+        "from closing the nested account returns to the vault. Neither the vault",
+        "nor its canonical ATA is closed. This recovery does not read Config."
+      ],
+      "discriminator": [
+        8,
+        190,
+        201,
+        58,
+        200,
+        121,
+        210,
+        143
+      ],
+      "accounts": [
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "vault"
+          ]
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "vault_token",
+          "docs": [
+            "Both the outer ATA and the only recovery destination. A caller cannot",
+            "redirect tokens or close this canonical vault-owned account."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "nested_token",
+          "docs": [
+            "Only this same-mint ATA, whose authority is the outer ATA rather than",
+            "the vault, may be closed by the fixed RecoverNested CPI."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "vault_token"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        }
+      ],
+      "args": []
     },
     {
       "name": "update_config",
@@ -788,6 +979,19 @@
         3,
         75
       ]
+    },
+    {
+      "name": "VaultUpdated",
+      "discriminator": [
+        93,
+        187,
+        145,
+        216,
+        134,
+        201,
+        3,
+        105
+      ]
     }
   ],
   "errors": [
@@ -1116,8 +1320,7 @@
           {
             "name": "_reserved",
             "docs": [
-              "Zeroed capacity for future fields. This fresh layout is not compatible",
-              "with Vault accounts of the historical custody program."
+              "Reserved for future upgrades; unchanged by vault management."
             ],
             "type": {
               "array": [
@@ -1145,6 +1348,30 @@
           {
             "name": "session_key",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VaultUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_key",
+            "type": "pubkey"
+          },
+          {
+            "name": "per_spin_cap",
+            "type": "u64"
+          },
+          {
+            "name": "daily_cap",
+            "type": "u64"
           }
         ]
       }

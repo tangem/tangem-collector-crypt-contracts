@@ -1,10 +1,10 @@
 // Shared devnet wiring for the CC dev-gacha integration scripts.
-// The player key (keys/devnet-player.json) is a VALUELESS devnet test key.
-const fs = require("fs");
+// Always use an explicit devnet-only signer; the old test key also controlled mainnet.
 const path = require("path");
 const anchor = require("@coral-xyz/anchor");
-const { Connection, Keypair, PublicKey } = require("@solana/web3.js");
+const { Connection, PublicKey } = require("@solana/web3.js");
 const { getAssociatedTokenAddressSync } = require("@solana/spl-token");
+const { loadDevnetSigner, loadDevnetIdl } = require("../audit/devnet_signer");
 
 const REPO = path.join(__dirname, "..", "..");
 const API = "https://dev-gacha.collectorcrypt.com/api";
@@ -35,13 +35,11 @@ const PACK = process.env.PACK || "pokemon_250";
 const AMOUNT = Number(process.env.AMOUNT || 250_000_000);
 
 function load() {
-  const player = Keypair.fromSecretKey(Uint8Array.from(
-    JSON.parse(fs.readFileSync(path.join(REPO, "keys", "devnet-player.json")))));
+  const idl = loadDevnetIdl(REPO);
+  const player = loadDevnetSigner();
   const conn = new Connection(RPC, "confirmed");
   const provider = new anchor.AnchorProvider(conn, new anchor.Wallet(player), { commitment: "confirmed" });
   anchor.setProvider(provider);
-  const idl = JSON.parse(fs.readFileSync(path.join(REPO, "idl", "tangem_gacha_vault.json")));
-  if (idl.instructions.length !== 7) throw new Error("Expected the Day 1 IDL (7 instructions)");
   const program = new anchor.Program(idl, provider);
   const [configPda] = PublicKey.findProgramAddressSync([Buffer.from("config")], program.programId);
   const [vaultPda] = PublicKey.findProgramAddressSync(

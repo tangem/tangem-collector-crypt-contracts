@@ -1,8 +1,9 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token_2022::spl_token_2022::onchain::invoke_transfer_checked;
 use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
 
-// Fresh local/devnet identity for the Day-1 program. Mainnet uses a separate key.
-declare_id!("FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt");
+// Mainnet identity for the Day-1 program; devnet remains at its separate address.
+declare_id!("AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk");
 
 pub const CONFIG_SEED: &[u8] = b"config";
 pub const VAULT_SEED: &[u8] = b"vault";
@@ -17,8 +18,10 @@ pub const MAX_FEE_BPS: u16 = 1_000;
 /// rotation. The phone's session key can only purchase packs, spending the
 /// vault's canonical USDC ATA within fee-inclusive per-purchase and UTC-day caps.
 /// A separate sponsor may pay transaction fees and vault/ATA creation rent.
-/// Vault state and its token accounts cannot be closed through this program;
-/// their rent deposits remain locked, including deposits paid by a sponsor.
+/// Vault state and its canonical ATA cannot be closed through this program.
+/// Vault SOL withdrawals preserve the current rent-exempt minimum, not the
+/// sponsor's original deposit; a lower network minimum makes excess SOL
+/// withdrawable. Nested-ATA recovery closes only the mistaken nested account.
 ///
 /// Prizes and turbo-sale proceeds go directly to the owner's wallet via CC's
 /// altPlayerAddress / altFundsRecipient parameters. This program handles the
@@ -34,11 +37,13 @@ pub const MAX_FEE_BPS: u16 = 1_000;
 ///   daily cap is a theft budget, not merely a limit on wasted spins.
 /// - The caller supplies fee_amount inside an admin-set corridor. Only its floor
 ///   is compulsory against that signer; a machine's exact rate is enforced and
-///   reconciled by the backend using PackOpened.fee.
+///   reconciled by the backend using successful purchase instructions and their
+///   actual inner transfers. PackOpened is a hint, not an authoritative record.
 /// - The admin can replace either treasury address in one update and thereby
 ///   redirect future principal or fees from every vault. A multisig admin and
-///   monitoring ConfigUpdated are operational requirements. The hard fee cap
-///   does not protect against changing a principal treasury address.
+///   monitoring successful admin instructions and Config state are operational
+///   requirements. Logs, including ConfigUpdated, can be truncated. The hard fee
+///   cap does not protect against changing a principal treasury address.
 /// - The program's upgrade authority can replace these rules. Owner withdrawals
 ///   and vault management do not read Config and remain available while paused.
 ///
@@ -63,11 +68,11 @@ pub mod tangem_gacha_vault {
         // `usdc_mint` is written here and NOWHERE else — `update_config` has no
         // parameter for it and the config PDA can neither be closed nor
         // re-initialized, so this choice is permanent for the life of the
-        // program id. Narrow it to legacy SPL Token, the only standard the
-        // suite exercises: a Token-2022 mint with a transfer-fee or
-        // transfer-hook extension would silently short every `transfer_checked`
-        // in this program (a spin that under-delivers to the treasury is a paid
-        // spin CC never credits), and there would be no way to undo it.
+        // program id. Purchases accept only legacy SPL Token mints: transfer-fee
+        // extensions can reduce the credited amount, while an active transfer
+        // hook requires accounts that the purchase CPI does not forward and
+        // therefore fails. Generic owner withdrawals support Token-2022
+        // separately; the configured payment mint cannot be switched later.
         require_keys_eq!(
             *ctx.accounts.usdc_mint.to_account_info().owner,
             anchor_spl::token::ID,
@@ -169,10 +174,6 @@ pub mod tangem_gacha_vault {
         let vault = &mut ctx.accounts.vault;
         if let Some(v) = session_key {
             vault.session_key = v;
-            emit!(SessionKeyRotated {
-                vault: vault.key(),
-                session_key: v
-            });
         }
         if let Some(v) = per_spin_cap {
             vault.per_spin_cap = v;
@@ -184,6 +185,20 @@ pub mod tangem_gacha_vault {
             vault.per_spin_cap > 0 && vault.daily_cap >= vault.per_spin_cap,
             VaultError::InvalidCaps
         );
+        // Keep the historical rotation event, and report the full final
+        // management state for cap-only and no-op updates as well.
+        if session_key.is_some() {
+            emit!(SessionKeyRotated {
+                vault: vault.key(),
+                session_key: vault.session_key,
+            });
+        }
+        emit!(VaultUpdated {
+            vault: vault.key(),
+            session_key: vault.session_key,
+            per_spin_cap: vault.per_spin_cap,
+            daily_cap: vault.daily_cap,
+        });
         Ok(())
     }
 
@@ -205,7 +220,8 @@ pub mod tangem_gacha_vault {
     /// key is the user's, so a hand-built transaction can pay `min_fee_bps`
     /// instead of the machine's rate; the ceiling protects the user from the
     /// backend, the floor protects Tangem from the user, and the backend-chosen
-    /// rate in between is reconciled off-chain via `PackOpened.fee`.
+    /// rate in between is reconciled off-chain against the successful instruction
+    /// and actual inner transfers, independently of whether logs contain an event.
     ///
     /// CLIENT CONTRACT: the transaction MUST carry a TOP-LEVEL spl-memo
     /// instruction with the same string — that memo plus the treasury
@@ -213,8 +229,9 @@ pub mod tangem_gacha_vault {
     /// No gacha-wallet co-signature and no payer registration are needed;
     /// submit via any RPC (CC's /api/submitTransaction rejects foreign
     /// signatures). The
-    /// `memo` arg here is validated and recorded in the PackOpened event for
-    /// reconciliation; the program does NOT emit its own memo instruction —
+    /// `memo` arg here is validated and recorded in the PackOpened event, which
+    /// can be absent due to log truncation. Reconciliation must also inspect the
+    /// successful instruction. The program does NOT emit its own memo instruction —
     /// CC's indexer only reads the top-level one.
     pub fn purchase_pack(
         ctx: Context<PurchasePack>,
@@ -289,7 +306,10 @@ pub mod tangem_gacha_vault {
     /// different token account of the same mint. This remains a generic token
     /// withdrawal, independent of Config, the pause and spending caps. The
     /// transaction fee payer may be a separate sponsor.
-    pub fn withdraw_token(ctx: Context<WithdrawToken>, amount: u64) -> Result<()> {
+    pub fn withdraw_token<'info>(
+        ctx: Context<'_, '_, '_, 'info, WithdrawToken<'info>>,
+        amount: u64,
+    ) -> Result<()> {
         require!(amount > 0, VaultError::ZeroAmount);
         // The source as its own destination would be a silent no-op: spl-token
         // returns Ok on a self-transfer without moving anything, yet
@@ -302,25 +322,57 @@ pub mod tangem_gacha_vault {
         );
         let vault = &ctx.accounts.vault;
         let seeds: &[&[u8]] = &[VAULT_SEED, vault.owner.as_ref(), &[vault.bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.source.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.destination.to_account_info(),
-                    authority: ctx.accounts.vault.to_account_info(),
-                },
-                &[seeds],
-            ),
+        // Resolve Token-2022 transfer-hook accounts supplied by the owner.
+        // anchor-spl's transfer_checked ignores CpiContext.remaining_accounts.
+        invoke_transfer_checked(
+            ctx.accounts.token_program.key,
+            ctx.accounts.source.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.destination.to_account_info(),
+            ctx.accounts.vault.to_account_info(),
+            ctx.remaining_accounts,
             amount,
             ctx.accounts.mint.decimals,
+            &[seeds],
         )?;
         emit!(TokenWithdrawn {
             vault: vault.key(),
             mint: ctx.accounts.mint.key(),
             amount,
         });
+        Ok(())
+    }
+
+    /// Recover a same-mint legacy SPL deposit mistakenly sent to the ATA of
+    /// the vault's canonical ATA. The owner authorizes only this fixed ATA
+    /// program operation: tokens return to the canonical vault ATA and rent
+    /// from closing the nested account returns to the vault. Neither the vault
+    /// nor its canonical ATA is closed. This recovery does not read Config.
+    pub fn recover_nested(ctx: Context<RecoverNested>) -> Result<()> {
+        let vault = &ctx.accounts.vault;
+        let seeds: &[&[u8]] = &[VAULT_SEED, vault.owner.as_ref(), &[vault.bump]];
+        let mint = ctx.accounts.mint.key();
+        let ix =
+            anchor_spl::associated_token::spl_associated_token_account::instruction::recover_nested(
+                &vault.key(),
+                &mint,
+                &mint,
+                &ctx.accounts.token_program.key(),
+            );
+        anchor_lang::solana_program::program::invoke_signed(
+            &ix,
+            &[
+                ctx.accounts.nested_token.to_account_info(),
+                ctx.accounts.mint.to_account_info(),
+                ctx.accounts.vault_token.to_account_info(),
+                ctx.accounts.vault_token.to_account_info(),
+                ctx.accounts.mint.to_account_info(),
+                ctx.accounts.vault.to_account_info(),
+                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.associated_token_program.to_account_info(),
+            ],
+            &[seeds],
+        )?;
         Ok(())
     }
 
@@ -377,10 +429,10 @@ fn validate_fee_corridor(min_bps: u16, max_bps: u16) -> Result<()> {
     Ok(())
 }
 
-/// The fee a spin may carry. Three bounds, all cross-multiplied in u128 with no
-/// division by `amount`: (1) never above `MAX_FEE_BPS` of `amount` — a hard,
-/// config-independent backstop; (2) never above the admin corridor ceiling;
-/// (3) never below the corridor floor. `f * 10_000 <= a * bps` is exactly
+/// The fee a spin may carry. The hard `MAX_FEE_BPS` cap and the admin corridor
+/// ceiling are checked by cross-multiplication in u128. The corridor floor
+/// uses `compute_fee(amount, min_bps)`, dividing by 10_000 and rounding down.
+/// For either upper bound, `f * 10_000 <= a * bps` is exactly
 /// `f <= floor(a * bps / 10_000)`, so BOTH bounds are inclusive floors and a
 /// backend that computes `floor(amount * rate_bps / 10_000)` for any rate
 /// inside the corridor always passes (with min == max exactly one value is
@@ -475,8 +527,7 @@ pub struct Vault {
     pub spent_today: u64,
     pub day_index: i64,
     pub bump: u8,
-    /// Zeroed capacity for future fields. This fresh layout is not compatible
-    /// with Vault accounts of the historical custody program.
+    /// Reserved for future upgrades; unchanged by vault management.
     pub _reserved: [u8; 32],
 }
 
@@ -608,6 +659,39 @@ pub struct WithdrawToken<'info> {
 }
 
 #[derive(Accounts)]
+pub struct RecoverNested<'info> {
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, owner.key().as_ref()],
+        bump = vault.bump,
+        has_one = owner
+    )]
+    pub vault: Account<'info, Vault>,
+    pub owner: Signer<'info>,
+    pub mint: Account<'info, anchor_spl::token::Mint>,
+    /// Both the outer ATA and the only recovery destination. A caller cannot
+    /// redirect tokens or close this canonical vault-owned account.
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = vault,
+        associated_token::token_program = token_program
+    )]
+    pub vault_token: Account<'info, anchor_spl::token::TokenAccount>,
+    /// Only this same-mint ATA, whose authority is the outer ATA rather than
+    /// the vault, may be closed by the fixed RecoverNested CPI.
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = vault_token,
+        associated_token::token_program = token_program
+    )]
+    pub nested_token: Account<'info, anchor_spl::token::TokenAccount>,
+    pub token_program: Program<'info, anchor_spl::token::Token>,
+    pub associated_token_program: Program<'info, anchor_spl::associated_token::AssociatedToken>,
+}
+
+#[derive(Accounts)]
 pub struct WithdrawSol<'info> {
     #[account(
         mut,
@@ -637,6 +721,14 @@ pub struct VaultInitialized {
 pub struct SessionKeyRotated {
     pub vault: Pubkey,
     pub session_key: Pubkey,
+}
+
+#[event]
+pub struct VaultUpdated {
+    pub vault: Pubkey,
+    pub session_key: Pubkey,
+    pub per_spin_cap: u64,
+    pub daily_cap: u64,
 }
 
 #[event]

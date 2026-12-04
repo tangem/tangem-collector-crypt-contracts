@@ -739,3 +739,112 @@ fn insufficient_balance_for_fee_rolls_back_principal_and_spending() {
     assert_eq!(token_amount(&w.svm, &w.fee_usdc), 0);
     assert_eq!(read_vault(&w).spent_today, spent_before);
 }
+
+/// Existing Configs remain repairable with the original admin account list,
+/// including rotating the admin before replacing incorrect treasury addresses.
+#[test]
+fn legacy_treasury_config_can_be_repaired_without_remaining_accounts() {
+    for alias in 0..3 {
+        let mut w = setup();
+        let original_gacha = w.gacha_usdc;
+        let original_fee = w.fee_usdc;
+        match alias {
+            0 => w.gacha_usdc = w.vault_usdc,
+            1 => w.fee_usdc = w.vault_usdc,
+            _ => w.fee_usdc = w.gacha_usdc,
+        }
+        let image = config_image(&w, MIN_BPS, MAX_BPS);
+        write_config(&mut w, image);
+        let balance = token_amount(&w.svm, &w.vault_usdc);
+
+        let admin = w.admin.insecure_clone();
+        let new_admin = Keypair::new();
+        let payer = w.payer.insecure_clone();
+        let config = w.config;
+        let update =
+            |authority, next_admin, gacha, fee, min_bps, max_bps, paused| {
+                let metas = accounts::UpdateConfig {
+                    config,
+                    admin: authority,
+                }
+                .to_account_metas(None);
+                Instruction {
+                    program_id: PROGRAM_ID,
+                    accounts: metas,
+                    data: instruction::UpdateConfig {
+                        new_admin: next_admin,
+                        gacha_usdc_account: gacha,
+                        fee_usdc_account: fee,
+                        min_fee_bps: min_bps,
+                        max_fee_bps: max_bps,
+                        paused,
+                    }
+                    .data(),
+                }
+            };
+        let pause = update(
+            admin.pubkey(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(true),
+        );
+        let fee_only = update(
+            admin.pubkey(),
+            None,
+            None,
+            None,
+            Some(MIN_BPS / 2),
+            Some(MAX_BPS - 100),
+            None,
+        );
+        let handover = update(
+            admin.pubkey(),
+            Some(new_admin.pubkey()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let old_admin_repair = update(
+            admin.pubkey(),
+            None,
+            Some(original_gacha),
+            Some(original_fee),
+            None,
+            None,
+            Some(false),
+        );
+        let repair = update(
+            new_admin.pubkey(),
+            None,
+            Some(original_gacha),
+            Some(original_fee),
+            None,
+            None,
+            Some(false),
+        );
+        send(&mut w, pause, &[&admin]).unwrap();
+        assert!(read_config(&w).paused);
+        send(&mut w, fee_only, &[&admin]).unwrap();
+        assert_eq!(read_config(&w).min_fee_bps, MIN_BPS / 2);
+        assert_eq!(read_config(&w).max_fee_bps, MAX_BPS - 100);
+        assert_eq!(read_config(&w).gacha_usdc_account, w.gacha_usdc);
+        assert_eq!(read_config(&w).fee_usdc_account, w.fee_usdc);
+        send(&mut w, handover, &[&admin]).unwrap();
+        assert_eq!(read_config(&w).admin, new_admin.pubkey());
+        let error = send(&mut w, old_admin_repair, &[&admin]).unwrap_err();
+        assert!(error.contains("ConstraintHasOne"), "{error}");
+        assert!(read_config(&w).paused);
+        send(&mut w, repair, &[&payer, &new_admin]).unwrap();
+        assert_eq!(read_config(&w).admin, new_admin.pubkey());
+        assert!(!read_config(&w).paused);
+        w.gacha_usdc = original_gacha;
+        w.fee_usdc = original_fee;
+        spin(&mut w, 1_000_000, 10_000, "repaired").unwrap();
+        assert_eq!(token_amount(&w.svm, &w.vault_usdc), balance - 1_010_000);
+    }
+}
