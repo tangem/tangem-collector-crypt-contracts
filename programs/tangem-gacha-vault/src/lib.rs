@@ -37,11 +37,13 @@ pub const MAX_FEE_BPS: u16 = 1_000;
 ///   daily cap is a theft budget, not merely a limit on wasted spins.
 /// - The caller supplies fee_amount inside an admin-set corridor. Only its floor
 ///   is compulsory against that signer; a machine's exact rate is enforced and
-///   reconciled by the backend using PackOpened.fee.
+///   reconciled by the backend using successful purchase instructions and their
+///   actual inner transfers. PackOpened is a hint, not an authoritative record.
 /// - The admin can replace either treasury address in one update and thereby
 ///   redirect future principal or fees from every vault. A multisig admin and
-///   monitoring ConfigUpdated are operational requirements. The hard fee cap
-///   does not protect against changing a principal treasury address.
+///   monitoring successful admin instructions and Config state are operational
+///   requirements. Logs, including ConfigUpdated, can be truncated. The hard fee
+///   cap does not protect against changing a principal treasury address.
 /// - The program's upgrade authority can replace these rules. Owner withdrawals
 ///   and vault management do not read Config and remain available while paused.
 ///
@@ -218,7 +220,8 @@ pub mod tangem_gacha_vault {
     /// key is the user's, so a hand-built transaction can pay `min_fee_bps`
     /// instead of the machine's rate; the ceiling protects the user from the
     /// backend, the floor protects Tangem from the user, and the backend-chosen
-    /// rate in between is reconciled off-chain via `PackOpened.fee`.
+    /// rate in between is reconciled off-chain against the successful instruction
+    /// and actual inner transfers, independently of whether logs contain an event.
     ///
     /// CLIENT CONTRACT: the transaction MUST carry a TOP-LEVEL spl-memo
     /// instruction with the same string — that memo plus the treasury
@@ -226,8 +229,9 @@ pub mod tangem_gacha_vault {
     /// No gacha-wallet co-signature and no payer registration are needed;
     /// submit via any RPC (CC's /api/submitTransaction rejects foreign
     /// signatures). The
-    /// `memo` arg here is validated and recorded in the PackOpened event for
-    /// reconciliation; the program does NOT emit its own memo instruction —
+    /// `memo` arg here is validated and recorded in the PackOpened event, which
+    /// can be absent due to log truncation. Reconciliation must also inspect the
+    /// successful instruction. The program does NOT emit its own memo instruction —
     /// CC's indexer only reads the top-level one.
     pub fn purchase_pack(
         ctx: Context<PurchasePack>,
