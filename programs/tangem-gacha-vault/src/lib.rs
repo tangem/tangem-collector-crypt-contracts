@@ -324,6 +324,39 @@ pub mod tangem_gacha_vault {
         Ok(())
     }
 
+    /// Recover a same-mint legacy SPL deposit mistakenly sent to the ATA of
+    /// the vault's canonical ATA. The owner authorizes only this fixed ATA
+    /// program operation: tokens return to the canonical vault ATA and rent
+    /// from closing the nested account returns to the vault. Neither the vault
+    /// nor its canonical ATA is closed. This recovery does not read Config.
+    pub fn recover_nested(ctx: Context<RecoverNested>) -> Result<()> {
+        let vault = &ctx.accounts.vault;
+        let seeds: &[&[u8]] = &[VAULT_SEED, vault.owner.as_ref(), &[vault.bump]];
+        let mint = ctx.accounts.mint.key();
+        let ix =
+            anchor_spl::associated_token::spl_associated_token_account::instruction::recover_nested(
+                &vault.key(),
+                &mint,
+                &mint,
+                &ctx.accounts.token_program.key(),
+            );
+        anchor_lang::solana_program::program::invoke_signed(
+            &ix,
+            &[
+                ctx.accounts.nested_token.to_account_info(),
+                ctx.accounts.mint.to_account_info(),
+                ctx.accounts.vault_token.to_account_info(),
+                ctx.accounts.vault_token.to_account_info(),
+                ctx.accounts.mint.to_account_info(),
+                ctx.accounts.vault.to_account_info(),
+                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.associated_token_program.to_account_info(),
+            ],
+            &[seeds],
+        )?;
+        Ok(())
+    }
+
     /// Owner-only: withdraw excess SOL from the vault PDA. Keeps the vault
     /// rent-exempt.
     pub fn withdraw_sol(ctx: Context<WithdrawSol>, lamports: u64) -> Result<()> {
@@ -605,6 +638,39 @@ pub struct WithdrawToken<'info> {
     #[account(mut, token::mint = mint)]
     pub destination: InterfaceAccount<'info, TokenAccount>,
     pub token_program: Interface<'info, TokenInterface>,
+}
+
+#[derive(Accounts)]
+pub struct RecoverNested<'info> {
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, owner.key().as_ref()],
+        bump = vault.bump,
+        has_one = owner
+    )]
+    pub vault: Account<'info, Vault>,
+    pub owner: Signer<'info>,
+    pub mint: Account<'info, anchor_spl::token::Mint>,
+    /// Both the outer ATA and the only recovery destination. A caller cannot
+    /// redirect tokens or close this canonical vault-owned account.
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = vault,
+        associated_token::token_program = token_program
+    )]
+    pub vault_token: Account<'info, anchor_spl::token::TokenAccount>,
+    /// Only this same-mint ATA, whose authority is the outer ATA rather than
+    /// the vault, may be closed by the fixed RecoverNested CPI.
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = vault_token,
+        associated_token::token_program = token_program
+    )]
+    pub nested_token: Account<'info, anchor_spl::token::TokenAccount>,
+    pub token_program: Program<'info, anchor_spl::token::Token>,
+    pub associated_token_program: Program<'info, anchor_spl::associated_token::AssociatedToken>,
 }
 
 #[derive(Accounts)]

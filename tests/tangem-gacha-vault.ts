@@ -159,7 +159,7 @@ describe("tangem-gacha-vault", () => {
     const names = instructions.map((i: any) => snake(i.name)).sort();
     assert.deepEqual(names, [
       "initialize_config", "update_config", "init_vault", "update_vault",
-      "purchase_pack", "withdraw_token", "withdraw_sol",
+      "purchase_pack", "withdraw_token", "withdraw_sol", "recover_nested",
     ].sort());
     const userAbi: Record<string, { accounts: string[]; args: string[] }> = {
       init_vault: { accounts: ["vault", "owner", "payer", "system_program"], args: ["session_key", "per_spin_cap", "daily_cap"] },
