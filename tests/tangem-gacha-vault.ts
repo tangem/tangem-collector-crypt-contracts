@@ -8,12 +8,16 @@ import {
 } from "@solana/web3.js";
 import {
   TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
   createMint,
   createAssociatedTokenAccount,
   getAssociatedTokenAddressSync,
   mintTo,
   getAccount,
   createCloseAccountInstruction,
+  freezeAccount,
+  thawAccount,
+  decodeTransferCheckedInstruction,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { readFileSync } from "fs";
@@ -24,11 +28,52 @@ const BPF_UPGRADEABLE_LOADER = new PublicKey(
 );
 
 describe("tangem-gacha-vault", () => {
-  const provider = anchor.AnchorProvider.env();
+  const environment = anchor.AnchorProvider.env();
+  // Setup writes, preflight and rollback snapshots must observe the same bank
+  // commitment. Anchor's default processed reads can precede confirmed funding.
+  const connection = new anchor.web3.Connection(environment.connection.rpcEndpoint, "confirmed");
+  const provider = new anchor.AnchorProvider(connection, environment.wallet, {
+    ...environment.opts, commitment: "confirmed", preflightCommitment: "confirmed",
+  });
   anchor.setProvider(provider);
   const program = anchor.workspace
     .TangemGachaVault as Program<TangemGachaVault>;
-  const connection = provider.connection;
+  // Build legacy transactions from independently pinned release ABI fixtures,
+  // including when a fresh/shallow clone has no historical commit objects.
+  const legacyUser = JSON.parse(readFileSync("tests/abi/purchase_pack_release.json", "utf8"));
+  const legacyState = JSON.parse(readFileSync("tests/abi/day1_state_and_admin.json", "utf8"));
+  const removedInstructions = new Set(["close_vault", "close_token_account"]);
+  const removedEvents = new Set(["VaultClosed", "TokenAccountClosed"]);
+  const legacyIdl = {
+    address: program.programId.toBase58(),
+    metadata: {
+      name: program.idl.metadata.name,
+      version: program.idl.metadata.version,
+      spec: program.idl.metadata.spec,
+    },
+    instructions: [
+      ...legacyUser.instructions.filter((ix: any) => !removedInstructions.has(ix.name)),
+      ...legacyState.instructions,
+    ],
+    accounts: legacyState.accounts,
+    types: [
+      ...legacyUser.types.filter((type: any) => !removedEvents.has(type.name)),
+      ...legacyState.types,
+    ],
+    events: [
+      ...legacyUser.events.filter((event: any) => !removedEvents.has(event.name)),
+      ...legacyState.events,
+    ],
+    errors: legacyUser.errors,
+  };
+  // Fresh local clones may select a new program keypair. Normalize only the
+  // program's own identity, preserving all Token/System program addresses.
+  for (const ix of legacyIdl.instructions) {
+    for (const account of ix.accounts) {
+      if (account.address === legacyState.program_id) account.address = legacyIdl.address;
+    }
+  }
+  const legacyProgram = new Program(legacyIdl, provider);
   const admin = (provider.wallet as anchor.Wallet).payer;
 
   // Actors
@@ -49,6 +94,9 @@ describe("tangem-gacha-vault", () => {
   const gachaWallet = Keypair.generate(); // simulates Collector Crypt treasury
   const feeTreasury = Keypair.generate(); // Tangem fee wallet
   const attacker = Keypair.generate();
+  // The genesis admin balance can exceed Number.MAX_SAFE_INTEGER in lamports.
+  // Keep failed-transaction fee/rent accounting on a modest separate sponsor.
+  const rejectionPayer = Keypair.generate();
 
   const USDC_DECIMALS = 6;
   const usd = (n: number) => new anchor.BN(n * 10 ** USDC_DECIMALS);
@@ -87,13 +135,14 @@ describe("tangem-gacha-vault", () => {
       if (!tx) await new Promise((r) => setTimeout(r, 250));
     }
     assert.ok(tx, `transaction ${sig} not found`);
+    assert.isNull(tx!.meta!.err, "Events from a failed transaction are not accepted updates");
     const parser = new anchor.EventParser(program.programId, program.coder);
     return [...parser.parseLogs(tx!.meta!.logMessages ?? [])];
   };
 
   before(async () => {
     await Promise.all(
-      [attacker].map(
+      [attacker, rejectionPayer].map(
         async (kp) => {
           const sig = await connection.requestAirdrop(
             kp.publicKey,
@@ -109,7 +158,7 @@ describe("tangem-gacha-vault", () => {
       connection,
       admin,
       admin.publicKey,
-      null,
+      admin.publicKey,
       USDC_DECIMALS
     );
     gachaUsdc = await createAssociatedTokenAccount(
@@ -167,6 +216,7 @@ describe("tangem-gacha-vault", () => {
       purchase_pack: { accounts: ["config", "vault", "session_key", "usdc_mint", "vault_usdc", "gacha_usdc", "fee_usdc", "token_program"], args: ["amount", "fee_amount", "memo"] },
       withdraw_token: { accounts: ["vault", "owner", "source", "mint", "destination", "token_program"], args: ["amount"] },
       withdraw_sol: { accounts: ["vault", "owner", "recipient"], args: ["lamports"] },
+      recover_nested: { accounts: ["vault", "owner", "mint", "vault_token", "nested_token", "token_program", "associated_token_program"], args: [] },
     };
     for (const [name, expected] of Object.entries(userAbi)) {
       const ix = instructions.find((i: any) => snake(i.name) === name);
@@ -217,8 +267,79 @@ describe("tangem-gacha-vault", () => {
     assert.isNull(await program.account.config.fetchNullable(configPda));
   });
 
-  it("initializes config (upgrade authority only)", async () => {
-    await program.methods
+  const failsWith = async (action: Promise<unknown>, error: string) => {
+    try {
+      await action;
+    } catch (e: any) {
+      assert.include(e.toString(), error);
+      return;
+    }
+    assert.fail(`expected ${error}`);
+  };
+
+  const rejectsOnChain = async (
+    ix: anchor.web3.TransactionInstruction,
+    signers: Keypair[],
+    errorCode: number,
+  ) => {
+    const latest = await connection.getLatestBlockhash("confirmed");
+    const tx = new anchor.web3.Transaction({ feePayer: rejectionPayer.publicKey, ...latest }).add(ix);
+    const adminSigners = ix.keys.some((meta) => meta.isSigner && meta.pubkey.equals(admin.publicKey))
+      ? [admin] : [];
+    tx.sign(rejectionPayer, ...adminSigners, ...signers);
+    // Bypass preflight so these checks exercise the loaded executable and
+    // transaction rollback, rather than only an SDK or simulation rejection.
+    const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+    const result = await connection.confirmTransaction({ signature: sig, ...latest }, "confirmed");
+    assert.deepEqual(result.value.err, { InstructionError: [0, { Custom: errorCode }] });
+    let receipt = null;
+    for (let i = 0; i < 40 && !receipt; i++) {
+      receipt = await connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+      if (!receipt) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assert.ok(receipt);
+    assert.deepEqual(receipt!.meta!.err, result.value.err);
+    assert.isTrue(Number.isSafeInteger(receipt!.meta!.preBalances[0]));
+    assert.isTrue(Number.isSafeInteger(receipt!.meta!.postBalances[0]));
+    assert.equal(
+      receipt!.meta!.preBalances[0] - receipt!.meta!.postBalances[0],
+      receipt!.meta!.fee,
+      "Rejected transaction must charge only the transaction fee",
+    );
+    const parser = new anchor.EventParser(program.programId, program.coder);
+    assert.isEmpty([...parser.parseLogs(receipt!.meta!.logMessages ?? [])],
+      "Rejected instruction must not emit a success event");
+    return receipt!;
+  };
+
+  it("initialize_config: rejects Token-2022 payment mints and invalid fee corridors", async () => {
+    const token2022Mint = await createMint(
+      connection, admin, admin.publicKey, null, USDC_DECIMALS,
+      undefined, undefined, TOKEN_2022_PROGRAM_ID,
+    );
+    const token2022Gacha = await createAssociatedTokenAccount(
+      connection, admin, token2022Mint, gachaWallet.publicKey, undefined, TOKEN_2022_PROGRAM_ID,
+    );
+    const token2022Fee = await createAssociatedTokenAccount(
+      connection, admin, token2022Mint, feeTreasury.publicKey, undefined, TOKEN_2022_PROGRAM_ID,
+    );
+    for (const [mint, gacha, fee, min, max, errorCode] of [
+      [token2022Mint, token2022Gacha, token2022Fee, FEE_BPS, MAX_FEE_BPS_CFG, 6021],
+      [usdcMint, gachaUsdc, feeUsdc, 501, 500, 6003],
+      [usdcMint, gachaUsdc, feeUsdc, 100, 1001, 6003],
+    ] as [PublicKey, PublicKey, PublicKey, number, number, number][]) {
+      assert.isNull(await connection.getAccountInfo(configPda, "confirmed"));
+      const ix = await program.methods.initializeConfig(gacha, fee, min, max)
+        .accountsPartial({ config: configPda, usdcMint: mint, admin: admin.publicKey,
+          program: program.programId, programData: programDataPda, systemProgram: SystemProgram.programId }).instruction();
+      await rejectsOnChain(ix, [], errorCode);
+      assert.isNull(await connection.getAccountInfo(configPda, "confirmed"),
+        "Rejected Config initialization must roll back its allocation and rent");
+    }
+  });
+
+  it("initializes config with the deployed IDL and no treasury account metas", async () => {
+    await legacyProgram.methods
       .initializeConfig(
         gachaUsdc,
         feeUsdc,
@@ -241,6 +362,58 @@ describe("tangem-gacha-vault", () => {
     assert.equal(cfg.maxFeeBps, MAX_FEE_BPS_CFG);
     assert.isFalse(cfg.paused);
     assert.lengthOf((await connection.getAccountInfo(configPda))!.data, 174);
+  });
+
+  it("init_vault: invalid caps roll back account creation and sponsor rent", async () => {
+    const card = Keypair.generate();
+    const phone = Keypair.generate().publicKey;
+    const [vault] = PublicKey.findProgramAddressSync(
+      [Buffer.from("vault"), card.publicKey.toBuffer()], program.programId,
+    );
+    for (const [perSpin, daily] of [[0, 20], [20, 10]]) {
+      const ix = await program.methods.initVault(phone, usd(perSpin), usd(daily))
+        .accountsPartial({ vault, owner: card.publicKey, payer: rejectionPayer.publicKey, systemProgram: SystemProgram.programId })
+        .instruction();
+      await rejectsOnChain(ix, [card], 6004);
+      assert.isNull(await connection.getAccountInfo(vault, "confirmed"),
+        "Invalid caps must not leave a funded or initialized vault");
+    }
+    // A failed init must not strand the PDA or require a different owner.
+    await program.methods.initVault(phone, usd(10), usd(20))
+      .accountsPartial({ vault, owner: card.publicKey, payer: admin.publicKey, systemProgram: SystemProgram.programId })
+      .signers([card]).rpc({ commitment: "confirmed", preflightCommitment: "confirmed" });
+    const state = await program.account.vault.fetch(vault);
+    assert.ok(state.owner.equals(card.publicKey));
+    assert.ok(state.sessionKey.equals(phone));
+    assert.equal(state.perSpinCap.toString(), usd(10).toString());
+    assert.equal(state.dailyCap.toString(), usd(20).toString());
+    assert.deepEqual(state.reserved, new Array(32).fill(0));
+  });
+
+  it("init_vault: a sponsor cannot initialize another owner's vault without its signature", async () => {
+    const card = Keypair.generate();
+    const [vault] = PublicKey.findProgramAddressSync(
+      [Buffer.from("vault"), card.publicKey.toBuffer()], program.programId,
+    );
+    const ix = await program.methods.initVault(attacker.publicKey, usd(10), usd(20))
+      .accountsPartial({ vault, owner: card.publicKey, payer: rejectionPayer.publicKey, systemProgram: SystemProgram.programId })
+      .instruction();
+    const ownerMeta = ix.keys.find((account) => account.pubkey.equals(card.publicKey));
+    assert.ok(ownerMeta?.isSigner, "Published instruction must require the owner signature");
+    // An attacker can construct its own account metas. Remove the signer bit
+    // so the transaction reaches Anchor's Signer check, not an SDK error.
+    ownerMeta!.isSigner = false;
+    await rejectsOnChain(ix, [], 3010); // AccountNotSigner
+    assert.isNull(await connection.getAccountInfo(vault, "confirmed"));
+    assert.equal(await connection.getBalance(card.publicKey, "confirmed"), 0);
+
+    const phone = Keypair.generate().publicKey;
+    await program.methods.initVault(phone, usd(10), usd(20))
+      .accountsPartial({ vault, owner: card.publicKey, payer: admin.publicKey, systemProgram: SystemProgram.programId })
+      .signers([card]).rpc({ commitment: "confirmed", preflightCommitment: "confirmed" });
+    const state = await program.account.vault.fetch(vault);
+    assert.ok(state.owner.equals(card.publicKey));
+    assert.ok(state.sessionKey.equals(phone), "Only the owner-authorized session key may be installed");
   });
 
   it("initializes a vault with a separate fee/rent sponsor and funds it", async () => {
@@ -291,7 +464,8 @@ describe("tangem-gacha-vault", () => {
         tokenProgram: TOKEN_PROGRAM_ID,
       })
       .signers([sessionKey])
-      .rpc();
+      // The following rollback regressions snapshot confirmed state.
+      .rpc({ commitment: "confirmed", preflightCommitment: "confirmed" });
 
     const gacha = await getAccount(connection, gachaUsdc);
     const fee = await getAccount(connection, feeUsdc);
@@ -300,6 +474,83 @@ describe("tangem-gacha-vault", () => {
 
     const vault = await program.account.vault.fetch(vaultPda);
     assert.equal(vault.spentToday.toString(), usd(50.5).toString());
+  });
+
+  it("purchase_pack: rejects zero amounts and invalid memo bytes without moving tokens or caps", async () => {
+    const observed = [vaultPda, vaultUsdc, gachaUsdc, feeUsdc];
+    const before = await connection.getMultipleAccountsInfo(observed, "confirmed");
+    for (const [value, packMemo, errorCode] of [
+      [0, memo("zero-amount"), 6001],
+      [1, "", 6002],
+      [1, "x".repeat(257), 6002],
+      [1, "é".repeat(129), 6002], // 129 characters, but 258 UTF-8 bytes.
+    ] as [number, string, number][]) {
+      const amount = usd(value);
+      const ix = await program.methods.purchasePack(amount, feeFor(amount), packMemo)
+        .accountsPartial({ config: configPda, vault: vaultPda, sessionKey: sessionKey.publicKey,
+          usdcMint, vaultUsdc, gachaUsdc, feeUsdc, tokenProgram: TOKEN_PROGRAM_ID })
+        .instruction();
+      await rejectsOnChain(ix, [sessionKey], errorCode);
+      assert.deepEqual(await connection.getMultipleAccountsInfo(observed, "confirmed"), before);
+    }
+  });
+
+  it("purchase_pack: fee transfer failure rolls back the successful principal CPI and spending", async () => {
+    const card = Keypair.generate();
+    const phone = Keypair.generate();
+    const [vault] = PublicKey.findProgramAddressSync(
+      [Buffer.from("vault"), card.publicKey.toBuffer()], program.programId,
+    );
+    await program.methods.initVault(phone.publicKey, usd(10), usd(20))
+      .accountsPartial({ vault, owner: card.publicKey, payer: admin.publicKey, systemProgram: SystemProgram.programId })
+      .signers([card]).rpc({ commitment: "confirmed", preflightCommitment: "confirmed" });
+    const source = await createAssociatedTokenAccount(
+      connection, admin, usdcMint, vault, undefined, TOKEN_PROGRAM_ID, undefined, true,
+    );
+    const principal = usd(1);
+    const fee = feeFor(principal);
+    assert.isTrue(fee.gtn(0));
+    await mintTo(connection, admin, usdcMint, source, admin, BigInt(principal.toString()), [],
+      { commitment: "confirmed", preflightCommitment: "confirmed" });
+    assert.equal((await getAccount(connection, source, "confirmed")).amount, BigInt(principal.toString()));
+    const observed = [vault, source, gachaUsdc, feeUsdc];
+    const before = await connection.getMultipleAccountsInfo(observed, "confirmed");
+    const ix = await program.methods.purchasePack(principal, fee, memo("fee-underfunded"))
+      .accountsPartial({ config: configPda, vault, sessionKey: phone.publicKey,
+        usdcMint, vaultUsdc: source, gachaUsdc, feeUsdc, tokenProgram: TOKEN_PROGRAM_ID })
+      .instruction();
+    const receipt = await rejectsOnChain(ix, [phone], 1); // SPL Token InsufficientFunds
+    const message = receipt.transaction.message;
+    const inner = receipt.meta!.innerInstructions?.find((group) => group.index === 0);
+    assert.ok(inner, "Failed purchase must record the attempted inner transfers");
+    const transfers = inner!.instructions.map((instruction) => {
+      assert.ok(message.staticAccountKeys[instruction.programIdIndex].equals(TOKEN_PROGRAM_ID));
+      return decodeTransferCheckedInstruction(new anchor.web3.TransactionInstruction({
+        programId: TOKEN_PROGRAM_ID,
+        keys: instruction.accounts.map((index) => ({
+          pubkey: message.staticAccountKeys[index],
+          isSigner: message.isAccountSigner(index), isWritable: message.isAccountWritable(index),
+        })),
+        data: anchor.utils.bytes.bs58.decode(instruction.data),
+      }));
+    });
+    assert.lengthOf(transfers, 2);
+    for (const [transfer, destination, amount] of [
+      [transfers[0], gachaUsdc, principal], [transfers[1], feeUsdc, fee],
+    ] as [typeof transfers[number], PublicKey, anchor.BN][]) {
+      assert.ok(transfer.keys.source.pubkey.equals(source));
+      assert.ok(transfer.keys.mint.pubkey.equals(usdcMint));
+      assert.ok(transfer.keys.owner.pubkey.equals(vault));
+      assert.ok(transfer.keys.destination.pubkey.equals(destination));
+      assert.equal(transfer.data.amount, BigInt(amount.toString()));
+      assert.equal(transfer.data.decimals, USDC_DECIMALS);
+    }
+    const logs = receipt.meta!.logMessages ?? [];
+    assert.lengthOf(logs.filter((line) => line === `Program ${TOKEN_PROGRAM_ID.toBase58()} success`), 1,
+      "The first transfer must execute successfully before the fee transfer fails");
+    assert.include(logs, `Program ${TOKEN_PROGRAM_ID.toBase58()} failed: custom program error: 0x1`);
+    assert.deepEqual(await connection.getMultipleAccountsInfo(observed, "confirmed"), before,
+      "Principal, fee, vault spending state and account rent must all roll back");
   });
 
   it("purchase_pack: rejects a non-whitelisted destination", async () => {
@@ -536,6 +787,13 @@ describe("tangem-gacha-vault", () => {
     assert.ok((rotated!.data.vault as PublicKey).equals(vault2Pda));
     assert.ok((rotated!.data.sessionKey as PublicKey).equals(sessionKey2.publicKey));
     assert.deepEqual(idlStructFields("SessionKeyRotated"), ["vault", "session_key"]);
+    assert.deepEqual(idlStructFields("VaultUpdated"), ["vault", "session_key", "per_spin_cap", "daily_cap"]);
+    const updated = events.filter((e) => e.name === "vaultUpdated");
+    assert.lengthOf(updated, 1);
+    assert.ok((updated[0].data.vault as PublicKey).equals(vault2Pda));
+    assert.ok((updated[0].data.sessionKey as PublicKey).equals(sessionKey2.publicKey));
+    assert.equal(updated[0].data.perSpinCap.toString(), vault.perSpinCap.toString());
+    assert.equal(updated[0].data.dailyCap.toString(), vault.dailyCap.toString());
 
     // Caps-only update: no rotation event.
     const sig2 = await program.methods
@@ -546,6 +804,41 @@ describe("tangem-gacha-vault", () => {
     assert.isUndefined(
       (await eventsOf(sig2)).find((e) => e.name === "sessionKeyRotated")
     );
+    const capEvents = (await eventsOf(sig2)).filter((e) => e.name === "vaultUpdated");
+    assert.lengthOf(capEvents, 1);
+    assert.ok((capEvents[0].data.sessionKey as PublicKey).equals(sessionKey2.publicKey));
+    assert.equal(capEvents[0].data.perSpinCap.toString(), vault.perSpinCap.toString());
+    assert.equal(capEvents[0].data.dailyCap.toString(), usd(200).toString());
+  });
+
+  it("I-7: rejected key/cap updates do not emit management events", async () => {
+    const card = Keypair.generate();
+    const key = Keypair.generate().publicKey;
+    const [vault] = PublicKey.findProgramAddressSync([Buffer.from("vault"), card.publicKey.toBuffer()], program.programId);
+    await program.methods.initVault(key, usd(10), usd(20))
+      .accountsPartial({ vault, owner: card.publicKey, payer: admin.publicKey, systemProgram: SystemProgram.programId })
+      .signers([card]).rpc();
+    const before = (await connection.getAccountInfo(vault))!.data;
+    for (const cap of [0, 30]) {
+      const ix = await program.methods.updateVault(attacker.publicKey, usd(cap), null)
+        .accountsPartial({ vault, owner: card.publicKey }).instruction();
+      const latest = await connection.getLatestBlockhash("confirmed");
+      const tx = new anchor.web3.Transaction({ feePayer: admin.publicKey, ...latest }).add(ix);
+      tx.sign(admin, card);
+      const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+      const result = await connection.confirmTransaction({ signature: sig, ...latest }, "confirmed");
+      assert.deepEqual(result.value.err, { InstructionError: [0, { Custom: 6004 }] });
+      let receipt = null;
+      for (let i = 0; i < 40 && !receipt; i++) {
+        receipt = await connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+        if (!receipt) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      assert.ok(receipt);
+      const parser = new anchor.EventParser(program.programId, program.coder);
+      const events = [...parser.parseLogs(receipt!.meta!.logMessages ?? [])];
+      assert.isEmpty(events, "A rejected update must not emit a rotation or management event");
+      assert.deepEqual((await connection.getAccountInfo(vault))!.data, before);
+    }
   });
 
   it("update_vault: the session key cannot rotate itself", async () => {
@@ -560,6 +853,57 @@ describe("tangem-gacha-vault", () => {
     } catch (e: any) {
       assert.include(e.toString(), "ConstraintSeeds");
     }
+  });
+
+  it("legacy update_vault wire rotates keys, updates caps and preserves all reserved bytes", async () => {
+    const card = Keypair.generate();
+    const revoked = Keypair.generate();
+    const replacement = Keypair.generate();
+    const [vault] = PublicKey.findProgramAddressSync([Buffer.from("vault"), card.publicKey.toBuffer()], program.programId);
+    await legacyProgram.methods.initVault(revoked.publicKey, usd(10), usd(20))
+      .accountsStrict({ vault, owner: card.publicKey, payer: admin.publicKey, systemProgram: SystemProgram.programId })
+      .signers([card]).rpc();
+    const reservedBefore = Buffer.from((await program.account.vault.fetch(vault)).reserved);
+    assert.lengthOf(reservedBefore, 32);
+    const vaultToken = await createAssociatedTokenAccount(connection, admin, usdcMint, vault, undefined, TOKEN_PROGRAM_ID, undefined, true);
+    await mintTo(connection, admin, usdcMint, vaultToken, admin, 10_000_000);
+
+    const ix = await legacyProgram.methods.updateVault(replacement.publicKey, usd(5), usd(10))
+      .accountsStrict({ vault, owner: card.publicKey }).instruction();
+    // 8-byte discriminator + Some(pubkey) + Some(u64) + Some(u64).
+    assert.lengthOf(ix.data, 8 + 33 + 9 + 9);
+    assert.lengthOf(ix.keys, 2);
+    const sig = await provider.sendAndConfirm(new anchor.web3.Transaction().add(ix), [card]);
+    const state = await program.account.vault.fetch(vault);
+    assert.ok(state.sessionKey.equals(replacement.publicKey));
+    assert.equal(state.perSpinCap.toString(), usd(5).toString());
+    assert.equal(state.dailyCap.toString(), usd(10).toString());
+    assert.deepEqual(Buffer.from(state.reserved), reservedBefore);
+    const events = (await eventsOf(sig)).filter((event) => event.name === "vaultUpdated");
+    assert.lengthOf(events, 1);
+    assert.ok((events[0].data.sessionKey as PublicKey).equals(replacement.publicKey));
+    assert.equal(events[0].data.perSpinCap.toString(), usd(5).toString());
+    assert.equal(events[0].data.dailyCap.toString(), usd(10).toString());
+
+    const buy = (key: Keypair) => legacyProgram.methods.purchasePack(usd(1), feeFor(usd(1)), memo("legacy-key-check"))
+      .accountsStrict({ config: configPda, vault, sessionKey: key.publicKey,
+        usdcMint, vaultUsdc: vaultToken, gachaUsdc, feeUsdc, tokenProgram: TOKEN_PROGRAM_ID })
+      .signers([key]).rpc();
+    await failsWith(buy(revoked), "ConstraintHasOne");
+    await buy(replacement);
+    const beforeInvalid = (await connection.getAccountInfo(vault))!.data;
+    await failsWith(legacyProgram.methods.updateVault(null, usd(10), usd(5))
+      .accountsStrict({ vault, owner: card.publicKey }).signers([card]).rpc(), "InvalidCaps");
+    assert.deepEqual((await connection.getAccountInfo(vault))!.data, beforeInvalid);
+
+    const noOpSig = await legacyProgram.methods.updateVault(null, null, null)
+      .accountsStrict({ vault, owner: card.publicKey }).signers([card]).rpc();
+    assert.deepEqual((await connection.getAccountInfo(vault))!.data, beforeInvalid);
+    const noOpEvents = await eventsOf(noOpSig);
+    assert.lengthOf(noOpEvents, 1);
+    assert.equal(noOpEvents[0].name, "vaultUpdated");
+    assert.equal(noOpEvents[0].data.perSpinCap.toString(), usd(5).toString());
+    assert.equal(noOpEvents[0].data.dailyCap.toString(), usd(10).toString());
   });
 
   it("withdraws all USDC but rejects both historical close instructions and retains rent", async () => {
@@ -763,6 +1107,27 @@ describe("tangem-gacha-vault", () => {
     } catch (e: any) {
       assert.include(e.toString(), "Unauthorized");
     }
+  });
+
+  it("legacy update_config changes treasuries without additional account metas", async () => {
+    const before = (await connection.getAccountInfo(configPda))!.data;
+    const update = async (gacha: PublicKey | null, fee: PublicKey | null) => {
+      const ix = await legacyProgram.methods.updateConfig(null, gacha, fee, null, null, null)
+        .accountsStrict({ config: configPda, admin: admin.publicKey }).instruction();
+      assert.lengthOf(ix.keys, 2, "Only the historical Config/admin accounts are required");
+      await provider.sendAndConfirm(new anchor.web3.Transaction().add(ix));
+    };
+    // Explicitly resupplying existing addresses must still work without extras.
+    await update(gachaUsdc, feeUsdc);
+    assert.deepEqual((await connection.getAccountInfo(configPda))!.data, before);
+    await update(attackerUsdc, null);
+    assert.ok((await program.account.config.fetch(configPda)).gachaUsdcAccount.equals(attackerUsdc));
+    await update(null, gachaUsdc);
+    assert.ok((await program.account.config.fetch(configPda)).feeUsdcAccount.equals(gachaUsdc));
+    await update(feeUsdc, gachaUsdc);
+    assert.ok((await program.account.config.fetch(configPda)).gachaUsdcAccount.equals(feeUsdc));
+    await update(gachaUsdc, feeUsdc);
+    assert.deepEqual((await connection.getAccountInfo(configPda))!.data, before);
   });
 
   it("pause blocks purchase_pack", async () => {
