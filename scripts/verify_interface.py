@@ -63,7 +63,13 @@ def main():
     for deployed_type in deployed["types"]:
         assert strip_docs(types[deployed_type["name"]]) == deployed_type, f"Deployed layout changed: {deployed_type['name']}"
     events = {event["name"]: event for event in idl["events"]}
-    assert set(events) == ({event["name"] for event in baseline["events"]} - REMOVED_EVENTS) | {"ConfigUpdated"}, "Expected six Day 1 events"
+    assert set(events) == ({event["name"] for event in baseline["events"]} - REMOVED_EVENTS) | {"ConfigUpdated", "VaultUpdated"}, "Expected six retained events plus VaultUpdated"
+    assert strip_docs(types["VaultUpdated"])["type"] == {"kind": "struct", "fields": [
+        {"name": "vault", "type": "pubkey"},
+        {"name": "session_key", "type": "pubkey"},
+        {"name": "per_spin_cap", "type": "u64"},
+        {"name": "daily_cap", "type": "u64"},
+    ]}, "VaultUpdated event ABI changed"
     assert not REMOVED_EVENTS.intersection(types), "Removed close events remain in IDL types"
     for event in baseline["events"] + deployed["events"]:
         if event["name"] in REMOVED_EVENTS:
@@ -119,7 +125,7 @@ def main():
         assert doc_events == {name: [f["name"] for f in types[name]["type"]["fields"]]
                               for name in events}, "Guide event fields"
         assert idl["address"] in doc, "Guide program ID mismatch"
-    print("Interface checks passed: 8 instructions, 5 preserved user ABIs, 2 preserved admin ABIs, 6 events, 15 retained errors, unchanged Config 174 B and Vault 137 B layouts")
+    print("Interface checks passed: 8 instructions, 5 preserved user ABIs, 2 preserved admin ABIs, 7 events, 15 retained errors, unchanged Config 174 B and Vault 137 B layouts")
 
 
 if __name__ == "__main__":

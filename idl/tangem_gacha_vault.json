@@ -975,6 +975,19 @@
         3,
         75
       ]
+    },
+    {
+      "name": "VaultUpdated",
+      "discriminator": [
+        93,
+        187,
+        145,
+        216,
+        134,
+        201,
+        3,
+        105
+      ]
     }
   ],
   "errors": [
@@ -1303,8 +1316,7 @@
           {
             "name": "_reserved",
             "docs": [
-              "Zeroed capacity for future fields. This fresh layout is not compatible",
-              "with Vault accounts of the historical custody program."
+              "Reserved for future upgrades; unchanged by vault management."
             ],
             "type": {
               "array": [
@@ -1332,6 +1344,30 @@
           {
             "name": "session_key",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VaultUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_key",
+            "type": "pubkey"
+          },
+          {
+            "name": "per_spin_cap",
+            "type": "u64"
+          },
+          {
+            "name": "daily_cap",
+            "type": "u64"
           }
         ]
       }

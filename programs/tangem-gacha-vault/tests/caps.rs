@@ -7,7 +7,7 @@
 
 mod common;
 
-use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData, ToAccountMetas};
+use anchor_lang::{AccountDeserialize, AccountSerialize, Discriminator, InstructionData, ToAccountMetas};
 use litesvm::LiteSVM;
 use solana_sdk::{
     account::Account,
@@ -19,7 +19,9 @@ use solana_sdk::{
     system_instruction, system_program,
     transaction::Transaction,
 };
-use tangem_gacha_vault::{accounts, instruction, Config, Vault, CONFIG_SEED, VAULT_SEED};
+use tangem_gacha_vault::{
+    accounts, instruction, Config, SessionKeyRotated, Vault, VaultUpdated, CONFIG_SEED, VAULT_SEED,
+};
 
 const PROGRAM_ID: Pubkey = tangem_gacha_vault::ID;
 const TOKEN_PROGRAM_ID: Pubkey = pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
@@ -795,4 +797,61 @@ fn existing_day1_account_bytes_remain_usable_without_migration() {
         token.lamports,
         w.svm.minimum_balance_for_rent_exemption(165)
     );
+}
+
+/// Build the deployed three-argument wire format independently of the current
+/// generated instruction type, and keep every reserved byte untouched.
+#[test]
+fn legacy_owner_updates_preserve_reserve_and_emit_validated_state() {
+    let mut w = setup();
+    let mut account = w.svm.get_account(&w.vault).unwrap();
+    account.data[105..137].fill(0xA5);
+    w.svm.set_account(w.vault, account).unwrap();
+    let metas = accounts::OwnerAuthority {
+        vault: w.vault,
+        owner: w.cold.pubkey(),
+    }.to_account_metas(None);
+    let instruction_for = |session_key: Option<Pubkey>, per_spin_cap: Option<u64>, daily_cap: Option<u64>| {
+        let mut data = instruction::UpdateVault::DISCRIMINATOR.to_vec();
+        data.push(u8::from(session_key.is_some()));
+        if let Some(key) = session_key { data.extend_from_slice(key.as_ref()); }
+        for cap in [per_spin_cap, daily_cap] {
+            data.push(u8::from(cap.is_some()));
+            if let Some(value) = cap { data.extend_from_slice(&value.to_le_bytes()); }
+        }
+        Instruction { program_id: PROGRAM_ID, accounts: metas.clone(), data }
+    };
+    let replacement = Pubkey::new_unique();
+    let logs = send_owner(&mut w, instruction_for(Some(replacement), Some(D / 2), Some(D * 2)))
+        .expect("legacy key-and-cap update succeeds");
+    let event: VaultUpdated = common::decode_event(&logs).expect("final state event emitted");
+    assert_eq!(event.vault, w.vault);
+    assert_eq!(event.session_key, replacement);
+    assert_eq!(event.per_spin_cap, D / 2);
+    assert_eq!(event.daily_cap, D * 2);
+    let rotation: SessionKeyRotated = common::decode_event(&logs).expect("legacy rotation event retained");
+    assert_eq!(rotation.session_key, replacement);
+    assert_eq!(&w.svm.get_account(&w.vault).unwrap().data[105..137], &[0xA5; 32]);
+
+    let logs = send_owner(&mut w, instruction_for(None, Some(D / 3), None))
+        .expect("legacy cap-only update succeeds");
+    let event: VaultUpdated = common::decode_event(&logs).expect("cap-only update emits final state");
+    assert_eq!(event.session_key, replacement);
+    assert_eq!(event.per_spin_cap, D / 3);
+    assert_eq!(event.daily_cap, D * 2);
+    assert!(common::decode_event::<SessionKeyRotated>(&logs).is_none());
+    let before_invalid = w.svm.get_account(&w.vault).unwrap().data;
+    assert_eq!(&before_invalid[105..137], &[0xA5; 32]);
+
+    let error = send_owner(&mut w, instruction_for(Some(Pubkey::new_unique()), Some(0), None))
+        .expect_err("invalid caps reject the entire update");
+    assert!(error.contains("InvalidCaps"), "{error}");
+    assert!(!error.contains("Program data:"), "invalid update emitted an event: {error}");
+    assert_eq!(w.svm.get_account(&w.vault).unwrap().data, before_invalid);
+
+    let logs = send_owner(&mut w, instruction_for(None, None, None))
+        .expect("legacy no-op update succeeds");
+    assert!(common::decode_event::<VaultUpdated>(&logs).is_some());
+    assert!(common::decode_event::<SessionKeyRotated>(&logs).is_none());
+    assert_eq!(w.svm.get_account(&w.vault).unwrap().data, before_invalid);
 }

@@ -172,10 +172,6 @@ pub mod tangem_gacha_vault {
         let vault = &mut ctx.accounts.vault;
         if let Some(v) = session_key {
             vault.session_key = v;
-            emit!(SessionKeyRotated {
-                vault: vault.key(),
-                session_key: v
-            });
         }
         if let Some(v) = per_spin_cap {
             vault.per_spin_cap = v;
@@ -187,6 +183,20 @@ pub mod tangem_gacha_vault {
             vault.per_spin_cap > 0 && vault.daily_cap >= vault.per_spin_cap,
             VaultError::InvalidCaps
         );
+        // Keep the historical rotation event, and report the full final
+        // management state for cap-only and no-op updates as well.
+        if session_key.is_some() {
+            emit!(SessionKeyRotated {
+                vault: vault.key(),
+                session_key: vault.session_key,
+            });
+        }
+        emit!(VaultUpdated {
+            vault: vault.key(),
+            session_key: vault.session_key,
+            per_spin_cap: vault.per_spin_cap,
+            daily_cap: vault.daily_cap,
+        });
         Ok(())
     }
 
@@ -513,8 +523,7 @@ pub struct Vault {
     pub spent_today: u64,
     pub day_index: i64,
     pub bump: u8,
-    /// Zeroed capacity for future fields. This fresh layout is not compatible
-    /// with Vault accounts of the historical custody program.
+    /// Reserved for future upgrades; unchanged by vault management.
     pub _reserved: [u8; 32],
 }
 
@@ -708,6 +717,14 @@ pub struct VaultInitialized {
 pub struct SessionKeyRotated {
     pub vault: Pubkey,
     pub session_key: Pubkey,
+}
+
+#[event]
+pub struct VaultUpdated {
+    pub vault: Pubkey,
+    pub session_key: Pubkey,
+    pub per_spin_cap: u64,
+    pub daily_cap: u64,
 }
 
 #[event]
