@@ -176,6 +176,22 @@ test("atomic two-instruction transaction is durable before simulation/send and f
   assert.equal(JSON.parse(fs.readFileSync(r.ctx.snapshotPath)).config.fee_usdc_account, api.PINS.fee_usdc_account);
 });
 
+test("malformed payer credentials are redacted before blockhash, journal or send", async (t) => {
+  const r = runtime(t);
+  const preflight = await api.inspect(r.ctx, r.connection, r.program);
+  fs.writeFileSync(r.payerPath, "SYNTHETIC-PAYER-MARKER-NOT-A-REAL-KEY");
+  await assert.rejects(api.execute(r.ctx, r.connection, r.program, preflight, r.payerPath), (error) => {
+    assert.equal(error.message, "Invalid keypair JSON");
+    assert.equal(error.cause, undefined);
+    assert(!error.stack.includes("SYNTHETIC"));
+    return true;
+  });
+  assert.equal(r.state.blockhashCalls, 0);
+  assert.equal(r.state.simulationCalls, 0);
+  assert.equal(r.state.sent.length, 0);
+  assert.equal(fs.existsSync(r.ctx.journalPath), false);
+});
+
 test("retry after transport failure uses identical signed bytes, never a second blockhash", async (t) => {
   const r = runtime(t); const preflight = await api.inspect(r.ctx, r.connection, r.program);
   r.state.failSend = true;

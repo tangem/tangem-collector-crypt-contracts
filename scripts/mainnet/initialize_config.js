@@ -8,13 +8,14 @@ const path = require("path");
 const crypto = require("crypto");
 const anchor = require("@coral-xyz/anchor");
 const {
-  Connection, Keypair, PublicKey, SystemProgram, Transaction, VersionedTransaction,
+  Connection, PublicKey, SystemProgram, Transaction, VersionedTransaction,
 } = require("@solana/web3.js");
 const {
   TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
   getAssociatedTokenAddressSync, unpackAccount, unpackMint,
 } = require("@solana/spl-token");
+const { parseKeypairJson } = require("../audit/keypair_json");
 
 const GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const RPC = "https://api.mainnet-beta.solana.com";
@@ -262,7 +263,7 @@ async function execute(ctx, connection, program, preflight, payerPath) {
     return { status: "existing_config_verified", network_writes: false, snapshot: ctx.snapshotPath };
   } else {
     assert(payerPath, "A payer key path is required for a new initialization");
-    const payer = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(payerPath, "utf8"))));
+    const payer = parseKeypairJson(fs.readFileSync(payerPath, "utf8"));
     assert(payer.publicKey.equals(ctx.payer), "Payer key does not match the pinned mainnet payer");
     const lifetime = await connection.getLatestBlockhashAndContext({ commitment: "confirmed", minContextSlot: preflight.read_slot });
     const tx = new Transaction({ feePayer: ctx.payer, recentBlockhash: lifetime.value.blockhash }).add(...expected);

@@ -1,16 +1,11 @@
-// One bounded Day 1 devnet smoke run, with distinct owner/session/sponsor keys.
-// node scripts/devnet/day1_smoke.js --setup
-// node scripts/devnet/day1_smoke.js --simulate   # NO purchase is broadcast
-// CC_API_KEY=... node scripts/devnet/day1_smoke.js --spin
-// node scripts/devnet/day1_smoke.js --cleanup    # return USDC; retain accounts/rent
-// node scripts/devnet/day1_smoke.js --status
-// Never delete the journal to retry a payment. Reconcile its signature first.
+// Historical Day 1 devnet smoke. Its original sponsor also controlled mainnet.
+// Only --status remains available; it reads public journal signatures without keys.
+// Never delete the historical journal to retry a payment. No transaction is sent.
 const fs = require("fs");
 const path = require("path");
 const assert = require("node:assert/strict");
 const {
   Connection,
-  Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
@@ -76,114 +71,6 @@ function saveJson(file, value) {
   } finally {
     fs.closeSync(dir);
   }
-}
-
-function loadKey(name, create) {
-  const file = path.join(REPO, "keys", name);
-  if (!fs.existsSync(file)) {
-    if (!create)
-      throw new Error(
-        `Missing key file ${name}; do not replace keys for an existing journal`,
-      );
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const key = Keypair.generate();
-    const fd = fs.openSync(file, "wx", 0o600);
-    try {
-      fs.writeFileSync(fd, JSON.stringify(Array.from(key.secretKey)) + "\n");
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    return key;
-  }
-  return Keypair.fromSecretKey(
-    Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))),
-  );
-}
-
-function loadContext(phase) {
-  assert.equal(
-    RPC,
-    "https://api.devnet.solana.com",
-    "Only the fixed devnet RPC is allowed",
-  );
-  const existing = fs.existsSync(JOURNAL);
-  const journal = existing
-    ? JSON.parse(fs.readFileSync(JOURNAL, "utf8"))
-    : null;
-  if (!existing && phase !== "setup")
-    throw new Error("Run --setup first; no smoke journal exists");
-  const sponsor = loadKey("devnet-player.json", false);
-  const owner = loadKey(
-    "devnet-day1-smoke-owner.json",
-    !existing && phase === "setup",
-  );
-  const session = loadKey(
-    "devnet-day1-smoke-session.json",
-    !existing && phase === "setup",
-  );
-  assert(sponsor.publicKey.equals(SPONSOR), "Unexpected devnet sponsor");
-  assert.equal(
-    new Set([sponsor, owner, session].map((k) => k.publicKey.toBase58())).size,
-    3,
-    "Owner, session and sponsor must be different keys",
-  );
-  const conn = new Connection(RPC, "confirmed");
-  const provider = new anchor.AnchorProvider(conn, new anchor.Wallet(sponsor), {
-    commitment: "confirmed",
-    preflightCommitment: "confirmed",
-  });
-  const idl = JSON.parse(
-    fs.readFileSync(path.join(REPO, "idl", "tangem_gacha_vault.json"), "utf8"),
-  );
-  assert.equal(
-    idl.address,
-    PROGRAM.toBase58(),
-    "The smoke requires the new Day 1 program ID",
-  );
-  assert.equal(idl.instructions.length, 7, "The smoke requires the Day 1 IDL");
-  const program = new anchor.Program(idl, provider);
-  const [config] = PublicKey.findProgramAddressSync(
-    [Buffer.from("config")],
-    PROGRAM,
-  );
-  const [vault] = PublicKey.findProgramAddressSync(
-    [Buffer.from("vault"), owner.publicKey.toBuffer()],
-    PROGRAM,
-  );
-  const vaultUsdc = getAssociatedTokenAddressSync(USDC, vault, true);
-  const identity = {
-    version: 1,
-    rpc: RPC,
-    genesis: GENESIS,
-    program: PROGRAM.toBase58(),
-    config: config.toBase58(),
-    sponsor: SPONSOR.toBase58(),
-    owner: owner.publicKey.toBase58(),
-    session: session.publicKey.toBase58(),
-    vault: vault.toBase58(),
-    vaultUsdc: vaultUsdc.toBase58(),
-  };
-  if (journal) {
-    for (const [key, value] of Object.entries(identity))
-      assert.equal(journal[key], value, `Journal ${key} mismatch`);
-  }
-  const ctx = {
-    conn,
-    program,
-    sponsor,
-    owner,
-    session,
-    config,
-    vault,
-    vaultUsdc,
-    journal: journal || { ...identity, createdAt: now(), transactions: {} },
-    save() {
-      saveJson(JOURNAL, this.journal);
-    },
-  };
-  if (!existing) ctx.save();
-  return ctx;
 }
 
 function checkToken(account, authority, label, isSource = true) {
@@ -915,42 +802,44 @@ async function checkNetwork(connection) {
   );
 }
 
+async function historicalStatus(connection, journal) {
+  await checkNetwork(connection);
+  assert.equal(journal.genesis, GENESIS, "Journal is not for devnet");
+  assert.equal(journal.program, PROGRAM.toBase58(), "Unexpected historical program");
+  const entries = Object.entries(journal.transactions || {});
+  assert(entries.length <= 256, "Unexpected number of historical transactions");
+  const signatures = entries.map(([, row]) => row.signature);
+  const statuses = signatures.length
+    ? (await connection.getSignatureStatuses(signatures, { searchTransactionHistory: true })).value
+    : [];
+  assert.equal(statuses.length, signatures.length, "RPC signature-status count mismatch");
+  return {
+    program: journal.program,
+    owner: journal.owner,
+    sponsor: journal.sponsor,
+    network_writes: false,
+    journal_writes: false,
+    execution_retired: true,
+    transactions: Object.fromEntries(entries.map(([name, row], i) => [name, {
+      journal_state: row.state,
+      signature: row.signature,
+      chain_status: statuses[i] || null,
+    }])),
+  };
+}
+
 async function main() {
-  const phases = { setup, simulate, spin, cleanup, status };
-  const args = process.argv.slice(2);
-  const phase =
-    args.length === 1 && args[0].startsWith("--") ? args[0].slice(2) : "";
-  assert(
-    phases[phase],
-    "Usage: node scripts/devnet/day1_smoke.js --setup|--simulate|--spin|--cleanup|--status",
-  );
-  fs.mkdirSync(path.dirname(JOURNAL), { recursive: true });
-  const lockPath = `${JOURNAL}.lock`;
-  let lock;
-  try {
-    lock = fs.openSync(lockPath, "wx", 0o600);
-  } catch {
-    throw new Error(
-      `Smoke lock exists: ${lockPath}. Confirm no other run is active before removing a stale lock`,
-    );
-  }
-  try {
-    fs.writeFileSync(lock, `${process.pid}\n`);
-    const ctx = loadContext(phase);
-    await checkNetwork(ctx.conn);
-    console.log(
-      `Day 1 devnet ${phase}: owner=${ctx.owner.publicKey.toBase58()} session=${ctx.session.publicKey.toBase58()} sponsor=${SPONSOR.toBase58()}`,
-    );
-    await phases[phase](ctx);
-  } finally {
-    fs.closeSync(lock);
-    fs.unlinkSync(lockPath);
-  }
+  assert.deepEqual(process.argv.slice(2), ["--status"],
+    "Historical smoke execution is retired after I-1. Use --status; no key will be loaded. Do not replace its completed journal.");
+  const journal = JSON.parse(fs.readFileSync(JOURNAL, "utf8"));
+  const result = await historicalStatus(new Connection(RPC, "confirmed"), journal);
+  console.log(JSON.stringify(result, null, 2));
 }
 
 // Exports permit offline checks of the money-moving boundaries using fake RPC.
 module.exports = {
   GENESIS,
+  historicalStatus,
   checkNetwork,
   quotedPrincipal,
   sendJournaled,

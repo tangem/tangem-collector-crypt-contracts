@@ -292,7 +292,9 @@ function cleanupFixture(t, amount = 4_500_000n) {
       "utf8",
     ),
   );
-  const programId = new PublicKey(idl.address);
+  // This fixture models the archived devnet run even in a mainnet checkout.
+  const programId = new PublicKey("FKWs2cd5E9Fi8t2Gqbq6SkgekL4MJwZgkRMrGFcPGVvt");
+  idl.address = programId.toBase58();
   const sponsorAddress = new PublicKey(
     "CfzgiAsor8k46oAr1zLybapCbAK44892DYxBJUerNX31",
   );
