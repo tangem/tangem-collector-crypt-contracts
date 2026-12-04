@@ -18,8 +18,10 @@ pub const MAX_FEE_BPS: u16 = 1_000;
 /// rotation. The phone's session key can only purchase packs, spending the
 /// vault's canonical USDC ATA within fee-inclusive per-purchase and UTC-day caps.
 /// A separate sponsor may pay transaction fees and vault/ATA creation rent.
-/// Vault state and its token accounts cannot be closed through this program;
-/// their rent deposits remain locked, including deposits paid by a sponsor.
+/// Vault state and its canonical ATA cannot be closed through this program.
+/// Vault SOL withdrawals preserve the current rent-exempt minimum, not the
+/// sponsor's original deposit; a lower network minimum makes excess SOL
+/// withdrawable. Nested-ATA recovery closes only the mistaken nested account.
 ///
 /// Prizes and turbo-sale proceeds go directly to the owner's wallet via CC's
 /// altPlayerAddress / altFundsRecipient parameters. This program handles the
@@ -64,11 +66,11 @@ pub mod tangem_gacha_vault {
         // `usdc_mint` is written here and NOWHERE else — `update_config` has no
         // parameter for it and the config PDA can neither be closed nor
         // re-initialized, so this choice is permanent for the life of the
-        // program id. Narrow it to legacy SPL Token, the only standard the
-        // suite exercises: a Token-2022 mint with a transfer-fee or
-        // transfer-hook extension would silently short every `transfer_checked`
-        // in this program (a spin that under-delivers to the treasury is a paid
-        // spin CC never credits), and there would be no way to undo it.
+        // program id. Purchases accept only legacy SPL Token mints: transfer-fee
+        // extensions can reduce the credited amount, while an active transfer
+        // hook requires accounts that the purchase CPI does not forward and
+        // therefore fails. Generic owner withdrawals support Token-2022
+        // separately; the configured payment mint cannot be switched later.
         require_keys_eq!(
             *ctx.accounts.usdc_mint.to_account_info().owner,
             anchor_spl::token::ID,
@@ -413,10 +415,10 @@ fn validate_fee_corridor(min_bps: u16, max_bps: u16) -> Result<()> {
     Ok(())
 }
 
-/// The fee a spin may carry. Three bounds, all cross-multiplied in u128 with no
-/// division by `amount`: (1) never above `MAX_FEE_BPS` of `amount` — a hard,
-/// config-independent backstop; (2) never above the admin corridor ceiling;
-/// (3) never below the corridor floor. `f * 10_000 <= a * bps` is exactly
+/// The fee a spin may carry. The hard `MAX_FEE_BPS` cap and the admin corridor
+/// ceiling are checked by cross-multiplication in u128. The corridor floor
+/// uses `compute_fee(amount, min_bps)`, dividing by 10_000 and rounding down.
+/// For either upper bound, `f * 10_000 <= a * bps` is exactly
 /// `f <= floor(a * bps / 10_000)`, so BOTH bounds are inclusive floors and a
 /// backend that computes `floor(amount * rate_bps / 10_000)` for any rate
 /// inside the corridor always passes (with min == max exactly one value is
