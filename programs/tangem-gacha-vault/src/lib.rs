@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token_2022::spl_token_2022::onchain::invoke_transfer_checked;
 use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
 
 // Mainnet identity for the Day-1 program; devnet remains at its separate address.
@@ -289,7 +290,10 @@ pub mod tangem_gacha_vault {
     /// different token account of the same mint. This remains a generic token
     /// withdrawal, independent of Config, the pause and spending caps. The
     /// transaction fee payer may be a separate sponsor.
-    pub fn withdraw_token(ctx: Context<WithdrawToken>, amount: u64) -> Result<()> {
+    pub fn withdraw_token<'info>(
+        ctx: Context<'_, '_, '_, 'info, WithdrawToken<'info>>,
+        amount: u64,
+    ) -> Result<()> {
         require!(amount > 0, VaultError::ZeroAmount);
         // The source as its own destination would be a silent no-op: spl-token
         // returns Ok on a self-transfer without moving anything, yet
@@ -302,19 +306,18 @@ pub mod tangem_gacha_vault {
         );
         let vault = &ctx.accounts.vault;
         let seeds: &[&[u8]] = &[VAULT_SEED, vault.owner.as_ref(), &[vault.bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.source.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.destination.to_account_info(),
-                    authority: ctx.accounts.vault.to_account_info(),
-                },
-                &[seeds],
-            ),
+        // Resolve Token-2022 transfer-hook accounts supplied by the owner.
+        // anchor-spl's transfer_checked ignores CpiContext.remaining_accounts.
+        invoke_transfer_checked(
+            ctx.accounts.token_program.key,
+            ctx.accounts.source.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.destination.to_account_info(),
+            ctx.accounts.vault.to_account_info(),
+            ctx.remaining_accounts,
             amount,
             ctx.accounts.mint.decimals,
+            &[seeds],
         )?;
         emit!(TokenWithdrawn {
             vault: vault.key(),
