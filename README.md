@@ -6,14 +6,25 @@ the phone pays for packs within owner-set limits; the owner authorizes
 withdrawals and session-key rotation. Prizes and turbo proceeds go directly
 to the owner's wallet.
 
-## Current version and compatibility
+## Production mainnet
 
-This checkout is the **undeployed audit candidate** on `fix/cyfrin-audit`.
-It uses the mainnet program ID, but the live program still requires its
-matching deployed-release IDL. The candidate has **eight instructions,
-seven events and 15 errors**, with Config 174 B and Vault 137 B unchanged.
-The original mainnet release and its completed initialization remain pinned
-in `deployments/mainnet.json`; do not repin that manifest or replay its journal.
+The production program is `5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM`. Its Config PDA is
+`6STu8DStzoyguXDDrHv33X4Sip1MhtKdXe85jnu2XvEJ`. Squads vault `Giv5D4LRpCtBCyiK2R9LuC562Vj9N3frPTRYir65UxXX`
+holds both the upgrade authority and Config admin. The verified threshold is 2 of 2.
+Use the [production IDL](idl/tangem_gacha_vault.json) and
+[deployment manifest](deployments/production.json) for client integration.
+
+The [deployment](https://explorer.solana.com/tx/4MmSxeDt2YcHZT4f6LPYGzsnm1ToKy4P8d6h1KP8SWNZyEMva4jZZASTwMkUf99V6afv6SPTJwke5RKGTLshTp4m) and
+[initialization and authority transfer](https://explorer.solana.com/tx/4dGU1Ta1cC2gC5ieXcJAb3tbGUPHom7KZmYBsBojfeXZ5ST1Z8MmGmiJK7MnAg3MCENcDoKdVL1wRr52XP6Jm3Yc)
+finalized on December 10, 2026. At slot 479,804,527, the deployed bytes matched the
+tested release. Purchases were enabled with a fee range of 100 to 500 basis points.
+
+## Interface compatibility
+
+The production source is based on audit merge `9c688a7` with its own program ID.
+The program exposes eight instructions, seven events and 15 errors. Config uses
+174 bytes and Vault uses 137 bytes. The November integration program has its own
+address and historical manifest in `deployments/mainnet.json`.
 
 The seven deployed instructions retain their arguments, account order and
 flags. `update_vault(session_key, per_spin_cap, daily_cap)` keeps its three
@@ -28,16 +39,16 @@ update if submitted after it; the program does not enforce update ordering.
 `VaultUpdated` adds an event; the six prior event schemas stay unchanged.
 `recover_nested` adds an instruction with a fixed recovery destination.
 Neither change creates a general closure or arbitrary PDA-signing path.
-Use the candidate IDL for the added instruction/event after the reviewed program upgrade.
+The production IDL includes both additions.
 
-## Release and deployment status
+## Historical integration deployments
 
 The deployment evidence below is from **2026-11-06**, before the audit
 candidate. [PR #4](https://github.com/tangem-developments/tangem-collector-crypt-contracts/pull/4)
 merged into `main` on 2026-11-10; [PR #5](https://github.com/tangem-developments/tangem-collector-crypt-contracts/pull/5)
 merged into its `fix/retain-sponsored-rent` base the same day. The old
 seven-instruction devnet release is available at commit `7c2cf70`, and the
-mainnet release at `8af87fb`. The audit candidate has not been deployed.
+mainnet release at `8af87fb`. This record predates the December audit release.
 
 The same seven-instruction program is also deployed on **mainnet**, under
 the separate identity
@@ -467,7 +478,7 @@ operations tests, six mirror tests, five log-reconciliation cases and seven
 checks across an actual local loader upgrade from the historical mainnet binary.
 The upgrade checks use the old IDL for owner/admin updates, purchases and
 withdrawals. Type checking, interface/layout and build checks also passed.
-No audit upgrade or authority transfer was submitted to devnet/mainnet.
+These local upgrade tests ran before the December mainnet release.
 
 The v3 binary is 404,464 B, SHA-256
 `cb442cd7db15de10f447e9673bd3a45787f5fffe8dea5aa22c1805f34dd906c2`.
@@ -587,7 +598,7 @@ separate devnet credentials and budget. Generic devnet helpers require explicit
 reject the retired shared key. `vault_spin.js` uses one key for owner/session
 and is not a distinct-role sponsorship smoke.
 
-## Mainnet deployment
+## November mainnet integration deployment
 
 Deployed on **2026-11-06** for the team's controlled mainnet integration
 tests, with the same seven instructions as devnet. The source revision is
