@@ -8,11 +8,15 @@ to the owner's wallet.
 
 ## Production mainnet
 
-The production program is `5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM`. Its Config PDA is
-`6STu8DStzoyguXDDrHv33X4Sip1MhtKdXe85jnu2XvEJ`. Squads vault `Giv5D4LRpCtBCyiK2R9LuC562Vj9N3frPTRYir65UxXX`
-holds both the upgrade authority and Config admin. The verified threshold is 2 of 2.
-Use the [production IDL](idl/tangem_gacha_vault.json) and
-[deployment manifest](deployments/production.json) for client integration.
+| Solana mainnet | Address |
+| --- | --- |
+| Program ID | [`5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM`](https://explorer.solana.com/address/5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM) |
+| Config PDA | [`6STu8DStzoyguXDDrHv33X4Sip1MhtKdXe85jnu2XvEJ`](https://explorer.solana.com/address/6STu8DStzoyguXDDrHv33X4Sip1MhtKdXe85jnu2XvEJ) |
+| Upgrade authority and Config admin (Squads vault) | [`Giv5D4LRpCtBCyiK2R9LuC562Vj9N3frPTRYir65UxXX`](https://explorer.solana.com/address/Giv5D4LRpCtBCyiK2R9LuC562Vj9N3frPTRYir65UxXX) |
+
+The [Squads multisig](https://explorer.solana.com/address/F5YfRiCoEnCXAgfPJT1qnpZjmdajtzKMKxfKo8jas6Hm) had two members and a threshold of two at verification.
+Use the [production IDL](idl/tangem_gacha_vault.json) and [production manifest](deployments/production.json) for client integration.
+The manifest records the executable and IDL hashes, treasury accounts and finalized transaction slots.
 
 The [deployment](https://explorer.solana.com/tx/4MmSxeDt2YcHZT4f6LPYGzsnm1ToKy4P8d6h1KP8SWNZyEMva4jZZASTwMkUf99V6afv6SPTJwke5RKGTLshTp4m) and
 [initialization and authority transfer](https://explorer.solana.com/tx/4dGU1Ta1cC2gC5ieXcJAb3tbGUPHom7KZmYBsBojfeXZ5ST1Z8MmGmiJK7MnAg3MCENcDoKdVL1wRr52XP6Jm3Yc)
@@ -50,15 +54,11 @@ merged into its `fix/retain-sponsored-rent` base the same day. The old
 seven-instruction devnet release is available at commit `7c2cf70`, and the
 mainnet release at `8af87fb`. This record predates the December audit release.
 
-The same seven-instruction program is also deployed on **mainnet**, under
-the separate identity
+The November mainnet integration program used
 [`AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk`](https://explorer.solana.com/address/AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk).
-Config initialization is finalized. This is the agreed temporary deployment
-for mainnet integration tests; external audit completion is not recorded.
-Use the [mainnet source and IDL](https://github.com/tangem-developments/tangem-collector-crypt-contracts/tree/8af87fbde9fb4b3690a65cf71e911f153e40c39f)
-for that environment and PR #4's IDL for devnet. The IDL's `address` and
-`initialize_config` program account must match the selected environment.
-See [Mainnet deployment](#mainnet-deployment) for its settings and evidence.
+Its [November deployment record](#november-mainnet-integration-deployment) and
+December 7 [upgrade transaction](https://explorer.solana.com/tx/37xHngoREcHtgSXnp5FdYYJWbWCMVYtaiknTAf3GMz5LugaZsMRRJug54e9hkXSh9FN1LTsf18Bxh91z9R6TEAun)
+refer to that address. The [December 10 production deployment](#production-mainnet) has its own program ID and Config PDA.
 
 The historical **seven-instruction Day 1 program** was upgraded on
 **devnet on 2026-11-06** at the existing address
@@ -155,7 +155,7 @@ CC delivery ──────────────────────�
 | `purchase_pack` | session key | Pay pack price and fee atomically |
 | `withdraw_token` | owner | Transfer supported tokens from a vault-owned token account |
 | `withdraw_sol` | owner | Withdraw vault lamports above its rent-exempt balance |
-| `recover_nested` (audit candidate) | owner | Recover same-mint legacy SPL tokens from a nested ATA into the vault ATA |
+| `recover_nested` | owner | Recover same-mint legacy SPL tokens from a nested ATA into the vault ATA |
 
 A transaction also needs a fee payer. It may be a backend sponsor distinct
 from both user keys. `init_vault` has a separate rent payer account, so
@@ -386,8 +386,7 @@ does not prevent spending sponsor funds on many different owner addresses.
   management. The admin cannot directly withdraw a vault's current balance.
 - Upgrade authority controls program behavior, including PDA signing. Record
   the concrete admin/upgrade signers and governance for each deployment.
-  The earlier mainnet plan used multisig admin and Squads 2/2 upgrade
-  authority (Tangem + CC); it is not configured merely by building this code.
+  The [production deployment](#production-mainnet) assigns both roles to the same Squads vault.
 - `paused` stops purchases only. A session-key incident can be addressed by
   owner rotation; an unexpected config change requires reconciliation of
   the affected payments.
@@ -407,12 +406,8 @@ JavaScript lockfile. Avoid a blanket dependency update: the existing Anchor,
 Solana and LiteSVM versions must remain mutually compatible. Metaplex
 fixtures and NFT-specific dependencies are not part of the Day 1 build.
 
-The deployment program keypairs are private and untracked. Devnet uses
-`keys/tangem_gacha_vault-day1-keypair.json`; mainnet uses the separate
-`keys/tangem_gacha_vault-mainnet-keypair.json`. Check the source and IDL
-identity in the selected branch before building. Local tests can preload
-the executable at genesis and do not require either deployment's private
-program key. Use a separate local-test payer.
+The [production manifest](deployments/production.json) identifies the release.
+Local tests preload the program at genesis and use a separate local-test payer.
 
 An external clone needs no maintainer key. To use its own local identity,
 generate a program keypair in the ignored build directory (do not overwrite
@@ -480,10 +475,9 @@ The upgrade checks use the old IDL for owner/admin updates, purchases and
 withdrawals. Type checking, interface/layout and build checks also passed.
 These local upgrade tests ran before the December mainnet release.
 
-The v3 binary is 404,464 B, SHA-256
+The December 4 integration build was 404,464 bytes, with SHA-256
 `cb442cd7db15de10f447e9673bd3a45787f5fffe8dea5aa22c1805f34dd906c2`.
-It exceeds the historical mainnet code allocation by 4,464 B; check current
-allocation and rent before upgrading. The complete TypeScript suite needs
+The [production manifest](deployments/production.json) records the hash of the December 10 executable. The complete TypeScript suite needs
 the hook fixture and v3 runner below; plain `anchor test` does not load it.
 
 **Closure-removal build from 2026-11-05, rechecked and deployed to devnet on 2026-11-06:**
@@ -677,18 +671,8 @@ build/runtime-test logs, isolated source checkout and its
 `target/mainnet-initialization/config.finalized.json`. Public release
 metadata is recorded alongside the manifest on the mainnet branch.
 
-The program was deployed upgradeable with the shared signer as temporary
-admin and upgrade authority. This remediation branch has not transferred either
-role; **Squads 2/2 setup and verification remain pending**, as tracked in I-1. Before the production rollout, complete the external
-audit and fixes, settle the final fee policy, and configure and verify the
-planned governance. Config admin transfer and program upgrade-authority
-transfer are separate operations.
-
-Next, distribute the mainnet IDL and addresses to backend/mobile/Gasless,
-then run the agreed bounded e2e flow: onboarding, funding, sponsored
-purchase, prize delivery to owner and withdrawal. Turbo, buyback and
-redemption require their own integration checks. External audit and public
-product launch remain separate milestones.
+In November the shared signer held both authorities on the integration program.
+The December 10 [authority transfer](#production-mainnet) applies to the separate production program.
 
 ## Public repository mirror
 

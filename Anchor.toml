@@ -8,6 +8,9 @@ skip-lint = false
 [programs.localnet]
 tangem_gacha_vault = "5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM"
 
+[programs.mainnet]
+tangem_gacha_vault = "5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM"
+
 [provider]
 cluster = "Localnet"
 wallet = "~/.config/solana/id.json"
