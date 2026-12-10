@@ -6,7 +6,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-tangem_gacha_vault = "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk"
+tangem_gacha_vault = "5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM"
+
+[programs.mainnet]
+tangem_gacha_vault = "5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM"
 
 [provider]
 cluster = "Localnet"
@@ -20,7 +23,7 @@ test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/**/*.ts"
 # initialize_config's upgrade-authority gate can never pass. upgradeable = true
 # switches it to --upgradeable-program with authority = the provider wallet.
 [[test.genesis]]
-address = "AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk"
+address = "5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM"
 program = "target/deploy/tangem_gacha_vault.so"
 upgradeable = true
 

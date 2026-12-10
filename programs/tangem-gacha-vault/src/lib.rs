@@ -3,7 +3,7 @@ use anchor_spl::token_2022::spl_token_2022::onchain::invoke_transfer_checked;
 use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
 
 // Mainnet identity for the Day-1 program; devnet remains at its separate address.
-declare_id!("AQEdKVxXZ8UCVP9WNEoiVgnCMpDy5JcQgbSnvVU5sbLk");
+declare_id!("5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM");
 
 pub const CONFIG_SEED: &[u8] = b"config";
 pub const VAULT_SEED: &[u8] = b"vault";

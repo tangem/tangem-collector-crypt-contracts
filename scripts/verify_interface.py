@@ -97,7 +97,15 @@ def main():
     anchor = (ROOT / "Anchor.toml").read_text()
     readme = (ROOT / "README.md").read_text()
     assert f'declare_id!("{idl["address"]}")' in source, "Source/IDL program ID mismatch"
-    assert anchor.count(f'"{idl["address"]}"') == 2, "Anchor/genesis program ID mismatch"
+    production = json.loads((ROOT / "deployments/production.json").read_text())
+    for section, field, address in (
+        ("[programs.localnet]", "tangem_gacha_vault", idl["address"]),
+        ("[[test.genesis]]", "address", idl["address"]),
+        ("[programs.mainnet]", "tangem_gacha_vault", production["program_id"]),
+    ):
+        assert section in anchor, f"Missing Anchor section {section}"
+        body = anchor.split(section, 1)[1].split("\n[", 1)[0]
+        assert f'{field} = "{address}"' in body.splitlines(), f"Program ID mismatch in {section}"
     assert idl["address"] in readme, "README program ID mismatch"
 
     # The internal integration guide is kept locally in some checkouts. Check

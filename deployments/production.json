@@ -1,0 +1,38 @@
+{
+  "cluster": "mainnet-beta",
+  "genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  "audited_source_commit": "9c688a7cee04ae939cec5afa3a2419baec6d0511",
+  "program_id": "5Lye9HdqHFKPPY2PiusFJ5VTmRFZMWfgCzPyLNsCLQYM",
+  "program_data": "FtAMvyonP7sg3rucNSywTwn8N6YYUooeKYDhLBRvF2zs",
+  "config": "6STu8DStzoyguXDDrHv33X4Sip1MhtKdXe85jnu2XvEJ",
+  "upgrade_authority": "Giv5D4LRpCtBCyiK2R9LuC562Vj9N3frPTRYir65UxXX",
+  "config_admin": "Giv5D4LRpCtBCyiK2R9LuC562Vj9N3frPTRYir65UxXX",
+  "squads_multisig": "F5YfRiCoEnCXAgfPJT1qnpZjmdajtzKMKxfKo8jas6Hm",
+  "squads_vault_index": 0,
+  "threshold": 2,
+  "members_at_verification": [
+    "CVqTpGBFViqRnramCfMwLMNVMUoayFE6tHXskScB436Y",
+    "GvwJ9eNv4hxa9UMxf3gyk6H23rXx5zTQV6HmgAaGwbc1"
+  ],
+  "usdc_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "gacha_usdc_account": "D9CEogjHA6CpS12F8St9zpSco7pQKJB5uR1RqDsuzQZk",
+  "fee_usdc_account": "F8Svzbz9geNzLYEo6dtyEYhXwTkKT6auJcpC4Nx5aGAB",
+  "min_fee_bps": 100,
+  "max_fee_bps": 500,
+  "paused": false,
+  "binary_bytes": 404464,
+  "binary_sha256": "5b940b249a07e5f9b8e9b5f13d220b641e3672ace1822a6c2f141856884bc9c3",
+  "idl": "../idl/tangem_gacha_vault.json",
+  "idl_sha256": "eee5119bca1938b07631b3ce30b504b157e379b668bbb5f05a42d1d5cedb0866",
+  "deploy": {
+    "signature": "4MmSxeDt2YcHZT4f6LPYGzsnm1ToKy4P8d6h1KP8SWNZyEMva4jZZASTwMkUf99V6afv6SPTJwke5RKGTLshTp4m",
+    "slot": 479804120
+  },
+  "initialize_and_transfer_authorities": {
+    "signature": "4dGU1Ta1cC2gC5ieXcJAb3tbGUPHom7KZmYBsBojfeXZ5ST1Z8MmGmiJK7MnAg3MCENcDoKdVL1wRr52XP6Jm3Yc",
+    "slot": 479804375
+  },
+  "verified_finalized_slot": 479804527,
+  "buffer_closed": true,
+  "payer_net_debit_lamports": 1047865225
+}
